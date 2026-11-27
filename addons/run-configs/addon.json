@@ -1,0 +1,198 @@
+// run-configs add-on for zedpp. Edit, then run: zedpp apply
+{
+  "description": "▶ run menus (C/C++/Rust/Java/Python), Run current file on ctrl-shift-f10",
+  "tasks": [
+    {
+      "label": "Run current file",
+      "command": "mkdir -p \"$ZED_WORKTREE_ROOT/build\" && case \"$ZED_FILE\" in *.cpp|*.cc|*.cxx) g++ -std=c++23 -Wall -g \"$ZED_FILE\" -o \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\" && \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\" ;; *.c) gcc -std=c17 -Wall -g \"$ZED_FILE\" -o \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\" && \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\" ;; *.rs) if [ -f \"$ZED_WORKTREE_ROOT/Cargo.toml\" ]; then cargo run; else rustc \"$ZED_FILE\" -o \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\" && \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\"; fi ;; *.java) java \"$ZED_FILE\" ;; *.py) python3 \"$ZED_FILE\" ;; *.js|*.mjs) node \"$ZED_FILE\" ;; *.html) xdg-open \"$ZED_FILE\" ;; *.css) xdg-open \"$ZED_DIRNAME/index.html\" ;; *.sql) sqlite3 -box \"$ZED_WORKTREE_ROOT/dev.db\" < \"$ZED_FILE\" ;; *) echo \"No runner for $ZED_FILENAME\"; exit 1 ;; esac",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "current"
+    },
+    {
+      "label": "C++: run (debug)",
+      "command": "mkdir -p \"$ZED_WORKTREE_ROOT/build\" && g++ -std=c++23 -Wall -Wextra -g \"$ZED_FILE\" -o \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\" && \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\"",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "current",
+      "tags": [
+        "cpp-main"
+      ]
+    },
+    {
+      "label": "C++: run (release -O2)",
+      "command": "mkdir -p \"$ZED_WORKTREE_ROOT/build\" && g++ -std=c++23 -O2 \"$ZED_FILE\" -o \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\" && \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\"",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "current",
+      "tags": [
+        "cpp-main"
+      ]
+    },
+    {
+      "label": "C++: run with sanitizers (ASan+UBSan)",
+      "command": "mkdir -p \"$ZED_WORKTREE_ROOT/build\" && g++ -std=c++23 -g -fsanitize=address,undefined \"$ZED_FILE\" -o \"$ZED_WORKTREE_ROOT/build/$ZED_STEM-san\" && \"$ZED_WORKTREE_ROOT/build/$ZED_STEM-san\"",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "current",
+      "tags": [
+        "cpp-main"
+      ]
+    },
+    {
+      "label": "CMake: configure + build (writes compile_commands.json)",
+      "command": "cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON && cmake --build build",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "all",
+      "tags": [
+        "cpp-main",
+        "c-main"
+      ]
+    },
+    {
+      "label": "C: run (debug)",
+      "command": "mkdir -p \"$ZED_WORKTREE_ROOT/build\" && gcc -std=c17 -Wall -Wextra -g \"$ZED_FILE\" -o \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\" && \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\"",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "current",
+      "tags": [
+        "c-main"
+      ]
+    },
+    {
+      "label": "C: run (release -O2)",
+      "command": "mkdir -p \"$ZED_WORKTREE_ROOT/build\" && gcc -std=c17 -O2 \"$ZED_FILE\" -o \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\" && \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\"",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "current",
+      "tags": [
+        "c-main"
+      ]
+    },
+    {
+      "label": "cargo run",
+      "command": "cargo run",
+      "cwd": "$ZED_DIRNAME",
+      "save": "all",
+      "tags": [
+        "rust-main"
+      ]
+    },
+    {
+      "label": "cargo run --release",
+      "command": "cargo run --release",
+      "cwd": "$ZED_DIRNAME",
+      "save": "all",
+      "tags": [
+        "rust-main"
+      ]
+    },
+    {
+      "label": "cargo clippy",
+      "command": "cargo clippy --all-targets -- -W clippy::pedantic",
+      "cwd": "$ZED_DIRNAME",
+      "save": "all",
+      "tags": [
+        "rust-main"
+      ]
+    },
+    {
+      "label": "cargo clippy --fix",
+      "command": "cargo clippy --fix --allow-dirty --allow-staged",
+      "cwd": "$ZED_DIRNAME",
+      "save": "all",
+      "tags": [
+        "rust-main"
+      ]
+    },
+    {
+      "label": "cargo test",
+      "command": "cargo test",
+      "cwd": "$ZED_DIRNAME",
+      "save": "all",
+      "tags": [
+        "rust-main",
+        "rust-mod-test"
+      ]
+    },
+    {
+      "label": "rustc: this file only (no Cargo.toml)",
+      "command": "mkdir -p \"$ZED_WORKTREE_ROOT/build\" && rustc \"$ZED_FILE\" -o \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\" && \"$ZED_WORKTREE_ROOT/build/$ZED_STEM\"",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "current",
+      "tags": [
+        "rust-main"
+      ]
+    },
+    {
+      "label": "Java: run this file (source launcher)",
+      "command": "java \"$ZED_FILE\"",
+      "cwd": "$ZED_DIRNAME",
+      "save": "current",
+      "tags": [
+        "java-main"
+      ]
+    },
+    {
+      "label": "Maven: compile exec:java",
+      "command": "mvn -q compile exec:java",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "all",
+      "tags": [
+        "java-main"
+      ]
+    },
+    {
+      "label": "Gradle: run",
+      "command": "./gradlew run",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "all",
+      "tags": [
+        "java-main"
+      ]
+    },
+    {
+      "label": "Python: run this file",
+      "command": "python3 \"$ZED_FILE\"",
+      "cwd": "$ZED_DIRNAME",
+      "save": "current",
+      "tags": [
+        "python-module-main-method"
+      ]
+    },
+    {
+      "label": "uv run this file (project venv)",
+      "command": "uv run \"$ZED_FILE\"",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "current",
+      "tags": [
+        "python-module-main-method"
+      ]
+    },
+    {
+      "label": "Node: run this file",
+      "command": "node \"$ZED_FILE\"",
+      "cwd": "$ZED_DIRNAME",
+      "save": "current"
+    },
+    {
+      "label": "HTML: open in browser",
+      "command": "xdg-open \"$ZED_FILE\"",
+      "reveal": "never",
+      "hide": "on_success"
+    }
+  ],
+  "keymap": [
+    {
+      "context": "Workspace",
+      "bindings": {
+        "ctrl-shift-f10": [
+          "task::Spawn",
+          {
+            "task_name": "Run current file"
+          }
+        ],
+        "shift-f10": [
+          "task::Rerun",
+          {
+            "reevaluate_context": true
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+// addon-manager add-on for zedpp. Edit, then run: zedpp apply
+{
+  "description": "Tasks to list / apply / edit these add-ons from inside Zed",
+  "tasks": [
+    {
+      "label": "Add-ons: list",
+      "command": "zedpp list"
+    },
+    {
+      "label": "Add-ons: apply changes",
+      "command": "zedpp apply"
+    },
+    {
+      "label": "Add-ons: open folder",
+      "command": "zed \"$HOME/.config/zed/addons\"",
+      "reveal": "never",
+      "hide": "on_success"
+    },
+    {
+      "label": "Add-ons: enable/disable…",
+      "command": "zedpp list && read -rp 'enable or disable? ' a && read -rp 'add-on name: ' n && zedpp \"$a\" \"$n\""
+    },
+    {
+      "label": "Add-ons: new…",
+      "command": "read -rp 'New add-on name (a-z, 0-9, -): ' n && zedpp new \"$n\" && zed \"$HOME/.config/zed/addons/$n/addon.json\""
+    }
+  ],
+  "keymap": []
+}

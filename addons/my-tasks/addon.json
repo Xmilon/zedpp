@@ -1,0 +1,10 @@
+{
+  // What this add-on does (shown by `zedpp list`)
+  "description": "My own tasks and keys",
+  // Zed tasks, same format as tasks.json: https://zed.dev/docs/tasks
+  "tasks": [
+    { "label": "Hello from my add-on", "command": "echo hello" }
+  ],
+  // Zed keymap blocks, same format as keymap.json: https://zed.dev/docs/key-bindings
+  "keymap": []
+}

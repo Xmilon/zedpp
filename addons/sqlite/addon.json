@@ -1,0 +1,41 @@
+// sqlite add-on for zedpp. Edit, then run: zedpp apply
+{
+  "description": "SQLite: new database, run .sql files, shell, DB Browser",
+  "tasks": [
+    {
+      "label": "SQLite: run this .sql file against dev.db",
+      "command": "sqlite3 -box \"$ZED_WORKTREE_ROOT/dev.db\" < \"$ZED_FILE\"",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "save": "current"
+    },
+    {
+      "label": "SQLite: rebuild dev.db from sql/schema.sql + sql/seed.sql",
+      "command": "rm -f dev.db && sqlite3 dev.db < sql/schema.sql && sqlite3 dev.db < sql/seed.sql && echo rebuilt dev.db",
+      "cwd": "$ZED_WORKTREE_ROOT"
+    },
+    {
+      "label": "SQLite: open shell on dev.db",
+      "command": "sqlite3 -box \"$ZED_WORKTREE_ROOT/dev.db\"",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "use_new_terminal": true
+    },
+    {
+      "label": "SQLite: new database…",
+      "command": "read -rp 'New database name (no .db): ' n && [ -n \"$n\" ] && [ ! -e \"$n.db\" ] && sqlite3 \"$n.db\" 'PRAGMA user_version = 1;' && echo \"created $PWD/$n.db\" || echo 'cancelled (empty name or file exists)'",
+      "cwd": "$ZED_WORKTREE_ROOT"
+    },
+    {
+      "label": "SQLite: new database from this .sql file",
+      "command": "[ ! -e \"$ZED_STEM.db\" ] && sqlite3 \"$ZED_STEM.db\" < \"$ZED_FILE\" && echo \"created $ZED_DIRNAME/$ZED_STEM.db\" || echo \"$ZED_STEM.db already exists\"",
+      "cwd": "$ZED_DIRNAME",
+      "save": "current"
+    },
+    {
+      "label": "SQLite: open dev.db in DB Browser",
+      "command": "command -v sqlitebrowser >/dev/null || { echo 'Install it first: sudo pacman -S sqlitebrowser'; exit 1; }; setsid -f sqlitebrowser \"$ZED_WORKTREE_ROOT/dev.db\"",
+      "reveal": "no_focus",
+      "hide": "on_success"
+    }
+  ],
+  "keymap": []
+}

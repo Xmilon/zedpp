@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""zedpp-preview: live-reloading preview window for HTML/CSS/JS/Markdown-free static sites.
+
+  zedpp-preview toggle ROOT [FILE]   start (and open a preview window) or stop it
+  zedpp-preview serve ROOT PORT      the server itself (used by toggle)
+
+Serves ROOT on 127.0.0.1, injects a tiny script into every .html page that reloads
+the page when any file under ROOT changes. Standard library only.
+"""
+import http.server
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STATE = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "zedpp-preview.json"
+SKIP = {".git", "node_modules", "target", "build", ".venv", "__pycache__"}
+RELOAD_JS = b"""<script>(()=>{let v=null;setInterval(async()=>{try{const r=await fetch('/__zedpp_version',{cache:'no-store'});const t=await r.text();if(v!==null&&t!==v)location.reload();v=t}catch(e){}},400)})()</script>"""
+
+
+def version(root):
+    # shortcut: walks the tree on every poll; fine for small sites, swap for inotify if a project gets huge
+    newest, count = 0.0, 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP]
+        for f in filenames:
+            try:
+                newest = max(newest, os.stat(os.path.join(dirpath, f)).st_mtime)
+                count += 1
+            except OSError:
+                pass
+    return f"{newest}:{count}"
+
+
+def serve(root, port):
+    root = os.path.realpath(root)
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=root, **kw)
+
+        def log_message(self, *a):
+            pass
+
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
+        def do_GET(self):
+            if self.path == "/__zedpp_version":
+                body = version(root).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            path = self.translate_path(self.path)
+            if os.path.isdir(path):
+                path = os.path.join(path, "index.html")
+            if path.endswith((".html", ".htm")) and os.path.isfile(path):
+                data = Path(path).read_bytes()
+                i = data.lower().rfind(b"</body>")
+                data = data[:i] + RELOAD_JS + data[i:] if i >= 0 else data + RELOAD_JS
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            super().do_GET()
+
+    http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def preview_windows():
+    # Chromium-style --app windows for 127.0.0.1 get a class like "brave-127.0.0.1__index.html-Default".
+    try:
+        clients = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True).stdout)
+    except (OSError, json.JSONDecodeError):
+        return set()
+    return {c["address"] for c in clients if "-127.0.0.1__" in c.get("class", "")}
+
+
+def stop(state):
+    try:
+        os.kill(state["pid"], signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    for addr in set(state.get("windows", [])) & preview_windows():
+        # Hyprland >= 0.56 (Lua config) takes a Lua expression; older versions the classic form
+        r = subprocess.run(["hyprctl", "dispatch", f'hl.dsp.window.close({{ window = "address:{addr}" }})'],
+                           capture_output=True, text=True)
+        if r.returncode != 0 or r.stdout.strip() != "ok":
+            subprocess.run(["hyprctl", "dispatch", "closewindow", f"address:{addr}"], capture_output=True)
+    STATE.unlink(missing_ok=True)
+
+
+def running():
+    try:
+        state = json.loads(STATE.read_text())
+        os.kill(state["pid"], 0)
+        return state
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def toggle(root, file=None):
+    state = running()
+    if state:
+        stop(state)
+        print("preview stopped")
+        return
+    root = os.path.realpath(root)
+    port = free_port()
+    proc = subprocess.Popen([sys.executable, os.path.realpath(__file__), "serve", root, str(port)],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+    STATE.write_text(json.dumps({"pid": proc.pid, "port": port, "root": root}))
+    rel = ""
+    if file and os.path.realpath(file).startswith(root + os.sep):
+        rel = os.path.relpath(os.path.realpath(file), root)
+        if not rel.endswith((".html", ".htm")):
+            rel = os.path.join(os.path.dirname(rel), "index.html") if os.path.dirname(rel) else ""
+    url = f"http://127.0.0.1:{port}/{rel}"
+    for _ in range(50):  # wait until the server answers
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.1).close()
+            break
+        except OSError:
+            time.sleep(0.05)
+    before = preview_windows()
+    opener = ["omarchy-launch-webapp", url] if subprocess.run(["which", "omarchy-launch-webapp"], capture_output=True).returncode == 0 else ["xdg-open", url]
+    subprocess.Popen(opener, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    new = set()
+    for _ in range(50):  # remember the window we opened, so toggling off closes only that one
+        new = preview_windows() - before
+        if new:
+            break
+        time.sleep(0.1)
+    STATE.write_text(json.dumps({"pid": proc.pid, "port": port, "root": root, "windows": sorted(new)}))
+    print(f"preview: {url}  (run again to stop)")
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if len(a) == 3 and a[0] == "serve":
+        serve(a[1], int(a[2]))
+    elif len(a) in (2, 3) and a[0] == "toggle":
+        toggle(*a[1:])
+    else:
+        sys.exit(__doc__)

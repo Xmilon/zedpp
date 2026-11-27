@@ -1,0 +1,47 @@
+// claude-console add-on for zedpp. Edit, then run: zedpp apply
+{
+  "description": "Claude Code CLI as a big editor tab: ctrl-alt-c (new) / ctrl-alt-shift-c (continue)",
+  "tasks": [
+    {
+      "label": "Claude Code",
+      "command": "claude",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "use_new_terminal": true,
+      "allow_concurrent_runs": true,
+      "reveal": "always",
+      "show_command": false,
+      "show_summary": false
+    },
+    {
+      "label": "Claude Code (continue last chat)",
+      "command": "claude --continue",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "use_new_terminal": true,
+      "allow_concurrent_runs": true,
+      "reveal": "always",
+      "show_command": false,
+      "show_summary": false
+    }
+  ],
+  "keymap": [
+    {
+      "context": "Workspace",
+      "bindings": {
+        "ctrl-alt-c": [
+          "task::Spawn",
+          {
+            "task_name": "Claude Code",
+            "reveal_target": "center"
+          }
+        ],
+        "ctrl-alt-shift-c": [
+          "task::Spawn",
+          {
+            "task_name": "Claude Code (continue last chat)",
+            "reveal_target": "center"
+          }
+        ]
+      }
+    }
+  ]
+}

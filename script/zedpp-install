@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Installs the Zed++ build from this checkout as a desktop app ("Zed++") and the default editor.
+# Build first:  nice -n 15 cargo build --profile zedpp -p zed -j 4
+# Re-run after every rebuild; a running Zed++ keeps working (the binary is swapped with mv).
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+bin="$repo/target/zedpp/zed"
+app="$HOME/.local/zedpp.app"
+apps="$HOME/.local/share/applications"
+desktop_id=dev.zedpp.ZedPP.desktop
+
+[[ -x $bin ]] || { echo "No build at $bin. Run: nice -n 15 cargo build --profile zedpp -p zed -j 4" >&2; exit 1; }
+
+mkdir -p "$app/bin" "$HOME/.local/bin" "$apps"
+install -m755 "$bin" "$app/bin/zedpp-editor.new"
+mv -f "$app/bin/zedpp-editor.new" "$app/bin/zedpp-editor"
+install -m644 "$repo/crates/zed/resources/app-icon.png" "$app/zedpp.png"
+ln -sfn "$app/bin/zedpp-editor" "$HOME/.local/bin/zedpp-editor"
+
+cat >"$apps/$desktop_id" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Zed++
+GenericName=Text Editor
+Comment=Zed with built-in add-ons (database panel, live preview, Markdown panel)
+TryExec=$app/bin/zedpp-editor
+Exec=$app/bin/zedpp-editor %U
+Icon=$app/zedpp.png
+StartupNotify=true
+StartupWMClass=dev.zed.Zed
+Categories=Utility;TextEditor;Development;IDE;
+Keywords=zed;zedpp;editor;
+MimeType=text/plain;application/x-zerosize;x-scheme-handler/zed;
+Actions=NewWorkspace;
+
+[Desktop Action NewWorkspace]
+Exec=$app/bin/zedpp-editor --new %U
+Name=Open a new workspace
+EOF
+
+# Take over every file type the stock Zed was the default for, plus common source types.
+mimes="text/plain text/markdown text/html text/css text/x-c text/x-csrc text/x-chdr text/x-c++ text/x-c++src
+text/x-c++hdr text/x-java text/x-python text/x-python3 text/rust text/x-rust text/javascript
+application/javascript application/json application/x-shellscript application/sql text/x-sql application/x-zerosize"
+if [[ -f $HOME/.config/mimeapps.list ]]; then
+  mimes+=" $( (grep -oE '^[^=]+=dev\.zed\.Zed\.desktop' "$HOME/.config/mimeapps.list" || true) | cut -d= -f1 | tr '\n' ' ')"
+fi
+# shellcheck disable=SC2086
+xdg-mime default "$desktop_id" $(printf '%s\n' $mimes | sort -u)
+
+# Omarchy: omarchy-launch-editor (and $EDITOR) read this file.
+if [[ -d $HOME/.local/state/omarchy/defaults ]]; then
+  echo "$HOME/.local/bin/zedpp-editor" >"$HOME/.local/state/omarchy/defaults/editor"
+fi
+
+# Hide the stock Zed launcher (it stays installed). Undo: delete the NoDisplay line.
+old="$apps/dev.zed.Zed.desktop"
+if [[ ! -f $old && -f /usr/share/applications/dev.zed.Zed.desktop ]]; then
+  cp /usr/share/applications/dev.zed.Zed.desktop "$old"
+fi
+if [[ -f $old ]] && ! grep -q '^NoDisplay=true' "$old"; then
+  cp "$old" "$old.bak.$(date +%s)"
+  sed -i '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$old"
+fi
+
+update-desktop-database "$apps" 2>/dev/null || true
+echo "Zed++ installed: app launcher 'Zed++', command 'zedpp-editor', default for $(printf '%s\n' $mimes | sort -u | wc -l) file types."

@@ -1,0 +1,27 @@
+// live-preview add-on for zedpp. Edit, then run: zedpp apply
+{
+  "description": "Live-reloading preview window for HTML/CSS/JS: alt-f2 toggles it on/off",
+  "tasks": [
+    {
+      "label": "Live preview: toggle window",
+      "command": "zedpp-preview toggle \"$ZED_WORKTREE_ROOT\" \"$ZED_FILE\"",
+      "cwd": "$ZED_WORKTREE_ROOT",
+      "reveal": "never",
+      "hide": "on_success",
+      "allow_concurrent_runs": true
+    }
+  ],
+  "keymap": [
+    {
+      "context": "Workspace",
+      "bindings": {
+        "alt-f2": [
+          "task::Spawn",
+          {
+            "task_name": "Live preview: toggle window"
+          }
+        ]
+      }
+    }
+  ]
+}

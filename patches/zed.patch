@@ -1,0 +1,123 @@
+diff --git c/.cargo/config.toml w/.cargo/config.toml
+index 1a39d41..a449d6d 100644
+--- c/.cargo/config.toml
++++ w/.cargo/config.toml
+@@ -22,3 +22,8 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+ 
+ [env]
+ MACOSX_DEPLOYMENT_TARGET = "12.0"
++
++# zedpp: link with mold (much faster relinks)
++[target.x86_64-unknown-linux-gnu]
++linker = "clang"
++rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+diff --git c/Cargo.lock w/Cargo.lock
+index 3d57d3c..590c1ea 100644
+--- c/Cargo.lock
++++ w/Cargo.lock
+@@ -22686,6 +22686,7 @@ dependencies = [
+  "zed_actions",
+  "zed_credentials_provider",
+  "zed_env_vars",
++ "zedpp_addons",
+  "zlog",
+  "zlog_settings",
+  "ztracing",
+@@ -22881,6 +22882,22 @@ dependencies = [
+  "zed_extension_api 0.8.0",
+ ]
+ 
++[[package]]
++name = "zedpp_addons"
++version = "0.1.0"
++dependencies = [
++ "anyhow",
++ "editor",
++ "gpui",
++ "log",
++ "markdown_preview",
++ "menu",
++ "project",
++ "ui",
++ "util",
++ "workspace",
++]
++
+ [[package]]
+ name = "zeno"
+ version = "0.3.3"
+diff --git c/Cargo.toml w/Cargo.toml
+index a090642..e2db4e1 100644
+--- c/Cargo.toml
++++ w/Cargo.toml
+@@ -248,6 +248,7 @@ members = [
+     "crates/x_ai",
+     "crates/x_ai_subscribed",
+     "crates/zed",
++    "crates/zedpp_addons",
+     "crates/zed_actions",
+     "crates/zed_credentials_provider",
+     "crates/zed_env_vars",
+@@ -441,6 +442,7 @@ openai_subscribed = { path = "crates/openai_subscribed" }
+ opencode = { path = "crates/opencode" }
+ outline = { path = "crates/outline" }
+ outline_panel = { path = "crates/outline_panel" }
++zedpp_addons = { path = "crates/zedpp_addons" }
+ path = { path = "crates/path" }
+ paths = { path = "crates/paths" }
+ perf = { path = "tooling/perf", default-features = false }
+@@ -1219,3 +1221,14 @@ nonminimal_bool = "allow"
+ # this workspace on purpose.
+ [workspace.metadata.dylint]
+ libraries = [{ path = "tooling/lints" }]
++
++# zedpp: optimized but quick to rebuild (no LTO, parallel codegen, incremental).
++[profile.zedpp]
++inherits = "release"
++debug = false
++lto = false
++codegen-units = 16
++incremental = true
++
++[profile.zedpp.package]
++zed = { codegen-units = 16 }
+diff --git c/assets/keymaps/default-linux.json w/assets/keymaps/default-linux.json
+index 234072e..3aeb334 100644
+--- c/assets/keymaps/default-linux.json
++++ w/assets/keymaps/default-linux.json
+@@ -1734,4 +1734,11 @@
+       "escape": "tabular_data::ClearSelection",
+     },
+   },
++  // Zed++: run the SQL statement under the cursor (or the selection) in the Database panel
++  {
++    "context": "Editor && extension == sql",
++    "bindings": {
++      "ctrl-enter": "zedpp_database::RunQuery",
++    },
++  },
+ ]
+diff --git c/crates/zed/Cargo.toml w/crates/zed/Cargo.toml
+index 47648fc..627f8dc 100644
+--- c/crates/zed/Cargo.toml
++++ w/crates/zed/Cargo.toml
+@@ -171,6 +171,7 @@ notifications.workspace = true
+ onboarding.workspace = true
+ outline.workspace = true
+ outline_panel.workspace = true
++zedpp_addons.workspace = true
+ parking_lot.workspace = true
+ paths.workspace = true
+ picker.workspace = true
+diff --git c/crates/zed/src/main.rs w/crates/zed/src/main.rs
+index c20f4ab..50b9f14 100644
+--- c/crates/zed/src/main.rs
++++ w/crates/zed/src/main.rs
+@@ -758,6 +758,7 @@ fn main() {
+         project_symbols::init(cx);
+         project_panel::init(cx);
+         outline_panel::init(cx);
++        zedpp_addons::init(cx);
+         tasks_ui::init(cx);
+         snippets_ui::init(cx);
+         channel::init(&app_state.client.clone(), app_state.user_store.clone(), cx);
