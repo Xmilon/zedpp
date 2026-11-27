@@ -12,7 +12,7 @@ index 1a39d41..a449d6d 100644
 +linker = "clang"
 +rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 diff --git c/Cargo.lock w/Cargo.lock
-index 3d57d3c..590c1ea 100644
+index 3d57d3c..dc92546 100644
 --- c/Cargo.lock
 +++ w/Cargo.lock
 @@ -22686,6 +22686,7 @@ dependencies = [
@@ -23,7 +23,7 @@ index 3d57d3c..590c1ea 100644
   "zlog",
   "zlog_settings",
   "ztracing",
-@@ -22881,6 +22882,22 @@ dependencies = [
+@@ -22881,6 +22882,25 @@ dependencies = [
   "zed_extension_api 0.8.0",
  ]
  
@@ -38,9 +38,12 @@ index 3d57d3c..590c1ea 100644
 + "markdown_preview",
 + "menu",
 + "project",
++ "tasks_ui",
++ "title_bar",
 + "ui",
 + "util",
 + "workspace",
++ "zed_actions",
 +]
 +
  [[package]]
@@ -97,6 +100,106 @@ index 234072e..3aeb334 100644
 +    },
 +  },
  ]
+diff --git c/crates/editor/src/editor.rs w/crates/editor/src/editor.rs
+index 22a0f0a..886d839 100644
+--- c/crates/editor/src/editor.rs
++++ w/crates/editor/src/editor.rs
+@@ -39,6 +39,7 @@ mod jsx_tag_auto_close;
+ mod linked_editing_ranges;
+ mod lsp_ext;
+ mod mouse_context_menu;
++pub use mouse_context_menu::ContextMenuExtensions;
+ pub mod movement;
+ mod persistence;
+ mod runnables;
+diff --git c/crates/editor/src/mouse_context_menu.rs w/crates/editor/src/mouse_context_menu.rs
+index fbd7e5e..b5c27d3 100644
+--- c/crates/editor/src/mouse_context_menu.rs
++++ w/crates/editor/src/mouse_context_menu.rs
+@@ -7,7 +7,7 @@ use crate::{
+     selections_collection::SelectionsCollection,
+ };
+ use gpui::prelude::FluentBuilder;
+-use gpui::{Context, DismissEvent, Entity, Focusable as _, Pixels, Point, Subscription, Window};
++use gpui::{App, Context, DismissEvent, Entity, Focusable as _, Pixels, Point, SharedString, Subscription, Window};
+ use project::DisableAiSettings;
+ use std::ops::Range;
+ use text::PointUtf16;
+@@ -155,6 +155,15 @@ fn display_ranges<'a>(
+         .map(move |s| s.start.to_display_point(display_map)..s.end.to_display_point(display_map))
+ }
+ 
++/// Zed++: extra right-click menu entries contributed by other crates. Each callback gets the
++/// editor and returns `(label, action)` pairs, shown at the top of the menu.
++#[derive(Default)]
++pub struct ContextMenuExtensions(
++    pub Vec<Box<dyn Fn(&Editor, &App) -> Vec<(SharedString, Box<dyn gpui::Action>)>>>,
++);
++
++impl gpui::Global for ContextMenuExtensions {}
++
+ pub fn deploy_context_menu(
+     editor: &mut Editor,
+     position: Option<Point<Pixels>>,
+@@ -243,7 +252,16 @@ pub fn deploy_context_menu(
+                     .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+             });
+ 
++        let extra_items: Vec<(SharedString, Box<dyn gpui::Action>)> = cx
++            .try_global::<ContextMenuExtensions>()
++            .map(|extensions| extensions.0.iter().flat_map(|item| item(editor, cx)).collect())
++            .unwrap_or_default();
+         ui::ContextMenu::build(window, cx, |menu, _window, _cx| {
++            let has_extra_items = !extra_items.is_empty();
++            let menu = extra_items
++                .into_iter()
++                .fold(menu, |menu, (label, action)| menu.action(label, action))
++                .when(has_extra_items, |menu| menu.separator());
+             let builder = menu
+                 .on_blur_subscription(Subscription::new(|| {}))
+                 .when(run_to_cursor, |builder| {
+diff --git c/crates/title_bar/src/title_bar.rs w/crates/title_bar/src/title_bar.rs
+index ba50023..f155212 100644
+--- c/crates/title_bar/src/title_bar.rs
++++ w/crates/title_bar/src/title_bar.rs
+@@ -231,6 +231,21 @@ pub struct TitleBar {
+     update_version: Entity<UpdateVersion>,
+     screen_share_popover_handle: PopoverMenuHandle<ContextMenu>,
+     _diagnostics_subscription: Option<gpui::Subscription>,
++    /// Zed++: views added by `zedpp_addons`, shown before the call controls on the right.
++    extra_items: Vec<gpui::AnyView>,
++}
++
++impl TitleBar {
++    /// Zed++: adds a view to the right side of the title bar.
++    pub fn add_extra_item(&mut self, view: gpui::AnyView, cx: &mut Context<Self>) {
++        self.extra_items.push(view);
++        cx.notify();
++    }
++
++    /// Zed++: the workspace this title bar belongs to.
++    pub fn workspace_handle(&self) -> WeakEntity<Workspace> {
++        self.workspace.clone()
++    }
+ }
+ 
+ impl Render for TitleBar {
+@@ -391,6 +406,7 @@ impl Render for TitleBar {
+                 .pr_1()
+                 .gap_1()
+                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
++                .children(self.extra_items.iter().cloned())
+                 .child(self.render_call_controls(window, cx))
+                 .children(self.render_connection_status(status, cx))
+                 .child(self.update_version.clone())
+@@ -545,6 +561,7 @@ impl TitleBar {
+             update_version,
+             screen_share_popover_handle: PopoverMenuHandle::default(),
+             _diagnostics_subscription: None,
++            extra_items: Vec::new(),
+         };
+ 
+         this.observe_diagnostics(cx);
 diff --git c/crates/zed/Cargo.toml w/crates/zed/Cargo.toml
 index 47648fc..627f8dc 100644
 --- c/crates/zed/Cargo.toml

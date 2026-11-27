@@ -2,9 +2,10 @@
 //! Talks to the system `sqlite3` binary, so it needs no extra Rust dependencies.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 
-use editor::{Editor, MultiBufferOffset};
+use editor::{ContextMenuExtensions, Editor, MultiBufferOffset};
 use gpui::{
     AbsoluteLength, Action, App, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, WeakEntity, actions, px,
@@ -25,7 +26,9 @@ actions!(
         ToggleFocus,
         /// Runs the SQL statement under the cursor (or the selection) of the active file
         /// in the Database panel. Bound to ctrl-enter in .sql files.
-        RunQuery
+        RunQuery,
+        /// Runs the whole active .sql file in the Database panel (shows the last statement's result).
+        RunFile
     ]
 );
 
@@ -35,41 +38,68 @@ const NULL_MARKER: &str = "\u{2400}";
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "build", ".venv", "__pycache__"];
 
 pub fn init(cx: &mut App) {
+    // Right-click in a .sql file: run the selection/statement, or the whole file.
+    cx.default_global::<ContextMenuExtensions>().0.push(Box::new(|editor, cx| {
+        if crate::editor_extension(editor, cx).as_deref() != Some("sql") {
+            return Vec::new();
+        }
+        let selection = editor.selections.newest_anchor();
+        let label = if selection.start == selection.end { "Run SQL Statement" } else { "Run Selected SQL" };
+        vec![
+            (label.into(), Box::new(RunQuery) as Box<dyn Action>),
+            ("Run SQL File".into(), Box::new(RunFile)),
+        ]
+    }));
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         let Some(window) = window else { return };
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<DatabasePanel>(window, cx);
         });
         workspace.register_action(|workspace, _: &RunQuery, window, cx| {
-            let Some(editor) = workspace.active_item_as::<Editor>(cx) else { return };
-            let (text, selection) = editor.update(cx, |editor, cx| {
-                let selection =
-                    editor.selections.newest::<MultiBufferOffset>(&editor.display_snapshot(cx));
-                let text = editor.buffer().read(cx).snapshot(cx).text();
-                (text, selection.start.0..selection.end.0)
-            });
-            let sql = if selection.is_empty() {
-                statement_at(&text, selection.start)
-            } else {
-                text.get(selection).unwrap_or_default().to_string()
-            };
-            let db_hint = db_hint(&text);
-            workspace.open_panel::<DatabasePanel>(window, cx);
-            if let Some(panel) = workspace.panel::<DatabasePanel>(cx) {
-                // The workspace is mid-update here; the panel reads it, so run on the next tick.
-                panel.update(cx, |_, cx| {
-                    cx.spawn(async move |this, cx| {
-                        this.update(cx, |this, cx| this.run_from_file(sql, db_hint, cx)).ok()
-                    })
-                    .detach()
-                });
-            }
+            run_from_active_editor(workspace, false, window, cx)
+        });
+        workspace.register_action(|workspace, _: &RunFile, window, cx| {
+            run_from_active_editor(workspace, true, window, cx)
         });
         let workspace_handle = cx.entity().downgrade();
         let panel = cx.new(|cx| DatabasePanel::new(workspace_handle, window, cx));
         workspace.add_panel(panel, window, cx);
     })
     .detach();
+}
+
+
+fn run_from_active_editor(
+    workspace: &mut Workspace,
+    whole_file: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else { return };
+    let (text, selection) = editor.update(cx, |editor, cx| {
+        let selection =
+            editor.selections.newest::<MultiBufferOffset>(&editor.display_snapshot(cx));
+        let text = editor.buffer().read(cx).snapshot(cx).text();
+        (text, selection.start.0..selection.end.0)
+    });
+    let sql = if whole_file {
+        text.clone()
+    } else if selection.is_empty() {
+        statement_at(&text, selection.start)
+    } else {
+        text.get(selection).unwrap_or_default().to_string()
+    };
+    let db_hint = db_hint(&text);
+    workspace.open_panel::<DatabasePanel>(window, cx);
+    if let Some(panel) = workspace.panel::<DatabasePanel>(cx) {
+        // The workspace is mid-update here; the panel reads it, so run on the next tick.
+        panel.update(cx, |_, cx| {
+            cx.spawn(async move |this, cx| {
+                this.update(cx, |this, cx| this.run_from_file(sql, db_hint, cx)).ok()
+            })
+            .detach()
+        });
+    }
 }
 
 struct QueryResult {
@@ -84,7 +114,18 @@ fn run_sqlite(db: &Path, sql: &str, readonly: bool) -> anyhow::Result<QueryResul
     if readonly {
         command.arg("-readonly");
     }
-    let output = command.arg(db).arg(sql).output()?;
+    let mut child = command
+        .arg(db)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let script = last_result_script(sql);
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    // Written from a thread so a big script and a big result cannot block each other.
+    let writer = std::thread::spawn(move || stdin.write_all(script.as_bytes()));
+    let output = child.wait_with_output()?;
+    writer.join().map_err(|_| anyhow::anyhow!("sqlite3 input thread panicked"))??;
     if !output.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
@@ -104,25 +145,48 @@ fn quote_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// The `;`-terminated statement containing `offset`. A cursor right after a `;`, or on a blank or
-/// comment-only stretch, picks the statement before it.
+/// Byte ranges of the `;`-terminated statements in `text` (the last one may lack a `;`).
 // shortcut: splits on every `;`, even inside strings or CREATE TRIGGER bodies; select the text to run those
-fn statement_at(text: &str, offset: usize) -> String {
-    let mut segments = Vec::new();
+fn statement_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
     let mut start = 0;
     for (ix, ch) in text.char_indices() {
         if ch == ';' {
-            segments.push(start..ix + 1);
+            ranges.push(start..ix + 1);
             start = ix + 1;
         }
     }
-    segments.push(start..text.len());
-    let is_blank = |range: &std::ops::Range<usize>| {
-        text[range.clone()].lines().all(|line| {
-            let line = line.trim();
-            line.is_empty() || line == ";" || line.starts_with("--")
-        })
-    };
+    ranges.push(start..text.len());
+    ranges
+}
+
+fn is_blank_sql(sql: &str) -> bool {
+    sql.lines().all(|line| {
+        let line = line.trim();
+        line.is_empty() || line == ";" || line.starts_with("--")
+    })
+}
+
+/// Runs every statement but shows only the last one's result, so several SELECTs don't mix
+/// their rows in the grid.
+fn last_result_script(sql: &str) -> String {
+    let statements: Vec<&str> = statement_ranges(sql)
+        .into_iter()
+        .map(|range| &sql[range])
+        .filter(|statement| !is_blank_sql(statement))
+        .collect();
+    match statements.split_last() {
+        Some((last, rest)) if !rest.is_empty() => {
+            format!(".output /dev/null\n{}\n.output stdout\n{}\n", rest.join("\n"), last)
+        }
+        _ => format!("{sql}\n"),
+    }
+}
+
+/// The `;`-terminated statement containing `offset`. A cursor right after a `;`, or on a blank or
+/// comment-only stretch, picks the statement before it.
+fn statement_at(text: &str, offset: usize) -> String {
+    let segments = statement_ranges(text);
     let current = segments
         .iter()
         .position(|range| offset <= range.end)
@@ -130,7 +194,7 @@ fn statement_at(text: &str, offset: usize) -> String {
     segments[..=current]
         .iter()
         .rev()
-        .find(|range| !is_blank(range))
+        .find(|range| !is_blank_sql(&text[(*range).clone()]))
         .map(|range| text[range.clone()].trim().to_string())
         .unwrap_or_default()
 }
@@ -736,5 +800,18 @@ mod tests {
         assert_eq!(statement_at("", 0), "");
         assert_eq!(db_hint(text).as_deref(), Some("dev.db"));
         assert_eq!(db_hint("SELECT 1;"), None);
+    }
+
+    #[test]
+    fn whole_file_shows_only_the_last_result() {
+        let dir = std::env::temp_dir().join(format!("zedpp-db-test2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        let _ = std::fs::remove_file(&db);
+        let script = "-- db: t.db\nCREATE TABLE t (a);\nINSERT INTO t VALUES (1), (2);\nSELECT 'noise';\nSELECT a FROM t ORDER BY a;\n-- end\n";
+        let result = run_sqlite(&db, script, false).unwrap();
+        assert_eq!(result.columns, vec!["a"]);
+        assert_eq!(result.rows, vec![vec!["1".to_string()], vec!["2".to_string()]]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

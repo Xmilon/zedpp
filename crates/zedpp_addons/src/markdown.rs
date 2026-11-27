@@ -37,6 +37,7 @@ pub struct MarkdownPanel {
     focus_handle: FocusHandle,
     position: DockPosition,
     zoomed: bool,
+    active_is_html: bool,
     _workspace_subscription: Subscription,
 }
 
@@ -47,6 +48,7 @@ impl MarkdownPanel {
             focus_handle: cx.focus_handle(),
             position: DockPosition::Right,
             zoomed: false,
+            active_is_html: false,
             _workspace_subscription: cx.observe_in(&workspace, window, Self::adopt_markdown_editor),
         }
     }
@@ -59,6 +61,14 @@ impl MarkdownPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let is_html = matches!(
+            crate::active_extension(workspace.read(cx), cx).as_deref(),
+            Some("html" | "htm")
+        );
+        if is_html != self.active_is_html {
+            self.active_is_html = is_html;
+            cx.notify();
+        }
         if self.preview.is_some() {
             return;
         }
@@ -82,12 +92,32 @@ impl MarkdownPanel {
 
 impl Render for MarkdownPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        if self.active_is_html {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_4()
+                .child(
+                    Label::new("HTML needs a real browser engine, so it previews in its own window.")
+                        .color(Color::Muted),
+                )
+                .child(
+                    Button::new("zedpp-markdown-open-live-preview", "Open live preview")
+                        .start_icon(Icon::new(IconName::Eye).size(IconSize::Small))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::preview::Toggle), cx)
+                        }),
+                )
+                .into_any_element();
+        }
         match &self.preview {
-            Some(preview) => div().size_full().child(preview.clone()),
+            Some(preview) => div().size_full().child(preview.clone()).into_any_element(),
             None => div().size_full().flex().items_center().justify_center().p_4().child(
                 Label::new("Open a Markdown file and its preview shows up here.")
                     .color(Color::Muted),
-            ),
+            ).into_any_element(),
         }
     }
 }
