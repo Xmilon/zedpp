@@ -5,7 +5,9 @@
 use gpui::App;
 use workspace::Workspace;
 
+mod contributions;
 mod database;
+mod html;
 mod markdown;
 mod preview;
 mod run_widget;
@@ -15,6 +17,7 @@ pub fn init(cx: &mut App) {
     database::init(cx);
     markdown::init(cx);
     run_widget::init(cx);
+    contributions::init(cx);
 }
 
 /// Lowercase extension of the file an editor shows, e.g. `"sql"`.

@@ -1,17 +1,27 @@
-//! IntelliJ-style run widget in the title bar: `[▶ Selected option] [▾]`.
-//! The options follow the active file: matching run configurations from your tasks (by tag or
-//! label prefix, e.g. `cargo clippy` for Rust) and, for `.sql` files, the Database panel's run
-//! actions. Picking an option runs it and makes it the ▶ default; "All tasks…" opens Zed's picker.
+//! IntelliJ-style run widget in the title bar: a green `▶ <option>` button, a `▾` menu with every
+//! option, and a red stop button while a task runs.
+//!
+//! Options, grouped in the menu:
+//! - **Project**: detected from the files around the active one (Minecraft Gradle mods,
+//!   Sunrise mods, plain Gradle), see `contributions::project_options`.
+//! - **Add-ons**: `"run"` entries from add-on manifests whose `when` matches.
+//! - **This file**: built-in actions (e.g. SQL) and tasks whose tag or name fits the file type.
+//! - **Other tasks**: every remaining task, so nothing is ever unreachable.
+//!
+//! Picking an option runs it and makes it the default for the big button.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{Action, Anchor, App, Subscription, Task, WeakEntity};
+use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
 use title_bar::TitleBar;
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
 use workspace::Workspace;
 use zed_actions::Spawn;
 
-use crate::{active_extension, database};
+use crate::contributions::{self, Contribution, FileContext};
+use crate::database;
 
 #[derive(Clone)]
 enum RunOption {
@@ -19,22 +29,34 @@ enum RunOption {
     Task(SharedString),
     /// A built-in action, e.g. the Database panel's "run statement".
     Action(SharedString, fn() -> Box<dyn Action>),
+    /// A command from project detection or an add-on's `"run"` list.
+    Command(Contribution),
 }
 
 impl RunOption {
     fn label(&self) -> SharedString {
         match self {
             RunOption::Task(label) | RunOption::Action(label, _) => label.clone(),
+            RunOption::Command(contribution) => contribution.label(),
         }
     }
 
-    fn action(&self) -> Box<dyn Action> {
+    fn run(&self, workspace: &WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
         match self {
-            RunOption::Task(label) => Box::new(Spawn::ByName {
-                task_name: label.to_string(),
-                reveal_target: None,
-            }),
-            RunOption::Action(_, make) => make(),
+            RunOption::Task(label) => window.dispatch_action(
+                Box::new(Spawn::ByName {
+                    task_name: label.to_string(),
+                    reveal_target: None,
+                }),
+                cx,
+            ),
+            RunOption::Action(_, make) => window.dispatch_action(make(), cx),
+            RunOption::Command(contribution) => {
+                let template = contribution.template.clone();
+                workspace
+                    .update(cx, |workspace, cx| contributions::spawn(workspace, template, window, cx))
+                    .ok();
+            }
         }
     }
 }
@@ -79,11 +101,32 @@ fn builtin_options(extension: &str) -> Vec<RunOption> {
     }
 }
 
+/// Every terminal (dock and center) whose task is still running.
+fn running_terminals(workspace: &Workspace, cx: &App) -> Vec<gpui::Entity<TerminalView>> {
+    let mut panes: Vec<gpui::Entity<workspace::Pane>> = workspace.panes().to_vec();
+    if let Some(panel) = workspace.panel::<TerminalPanel>(cx) {
+        panes.extend(panel.read(cx).panes().into_iter().cloned());
+    }
+    panes
+        .iter()
+        .flat_map(|pane| pane.read(cx).items_of_type::<TerminalView>().collect::<Vec<_>>())
+        .filter(|view| {
+            view.read(cx)
+                .terminal()
+                .read(cx)
+                .task()
+                .is_some_and(|task| task.status == terminal::TaskStatus::Running)
+        })
+        .collect()
+}
+
 struct RunWidget {
     workspace: WeakEntity<Workspace>,
-    options: Vec<RunOption>,
+    groups: Vec<(SharedString, Vec<RunOption>)>,
     selected: Option<SharedString>,
+    running: bool,
     _load_options: Task<()>,
+    _watch_running: Task<()>,
     _subscription: Option<Subscription>,
 }
 
@@ -101,18 +144,38 @@ impl RunWidget {
             this.update_in(cx, |this, window, cx| this.load_options(window, cx)).ok();
         })
         .detach();
+        // A cheap poll keeps the stop button in sync with tasks started from anywhere.
+        let watch_running = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(700)).await;
+                let Ok(()) = this.update(cx, |this, cx| {
+                    let running = this
+                        .workspace
+                        .upgrade()
+                        .is_some_and(|workspace| !running_terminals(workspace.read(cx), cx).is_empty());
+                    if running != this.running {
+                        this.running = running;
+                        cx.notify();
+                    }
+                }) else {
+                    break;
+                };
+            }
+        });
         Self {
             workspace,
-            options: Vec::new(),
+            groups: Vec::new(),
             selected: None,
+            running: false,
             _load_options: Task::ready(()),
+            _watch_running: watch_running,
             _subscription: subscription,
         }
     }
 
     fn load_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.upgrade() else { return };
-        let (extension, contexts, inventory) = workspace.update(cx, |workspace, cx| {
+        let (file, contexts, inventory) = workspace.update(cx, |workspace, cx| {
             let inventory = workspace
                 .project()
                 .read(cx)
@@ -121,12 +184,30 @@ impl RunWidget {
                 .task_inventory()
                 .cloned();
             (
-                active_extension(workspace, cx).unwrap_or_default(),
+                FileContext::from_workspace(workspace, cx),
                 tasks_ui::task_contexts(workspace, window, cx),
                 inventory,
             )
         });
-        self.options = builtin_options(&extension);
+        let extension = file.extension.clone().unwrap_or_default();
+        let project: Vec<RunOption> =
+            contributions::project_options(&file).into_iter().map(RunOption::Command).collect();
+        let addons: Vec<RunOption> = contributions::load("run")
+            .into_iter()
+            .filter(|contribution| contribution.when.matches(&file))
+            .map(RunOption::Command)
+            .collect();
+        let base_groups = vec![
+            SharedString::from("Project"),
+            "Add-ons".into(),
+            "This file".into(),
+            "Other tasks".into(),
+        ];
+        let mut groups: Vec<(SharedString, Vec<RunOption>)> = base_groups
+            .into_iter()
+            .zip([project, addons, builtin_options(&extension), Vec::new()])
+            .collect();
+        self.groups = groups.clone();
         cx.notify();
         let Some(inventory) = inventory else { return };
         self._load_options = cx.spawn(async move |this, cx| {
@@ -135,30 +216,38 @@ impl RunWidget {
                 inventory.used_and_current_resolved_tasks(contexts, cx)
             });
             let (used, current) = tasks.await;
-            let mut labels: Vec<SharedString> = Vec::new();
+            let mut seen: Vec<SharedString> = Vec::new();
             for (_, task) in used.iter().chain(current.iter()) {
                 let template = task.original_task();
                 let label = SharedString::from(template.label.clone());
-                if relevant(&extension, &label, &template.tags) && !labels.contains(&label) {
-                    labels.push(label);
+                if seen.contains(&label) {
+                    continue;
                 }
+                seen.push(label.clone());
+                let group = if relevant(&extension, &label, &template.tags) { 2 } else { 3 };
+                groups[group].1.push(RunOption::Task(label));
             }
             this.update(cx, |this, cx| {
-                this.options = builtin_options(&extension)
-                    .into_iter()
-                    .chain(labels.into_iter().map(RunOption::Task))
-                    .collect();
+                this.groups = groups;
                 cx.notify();
             })
             .ok();
         });
     }
 
+    /// The option the big button runs: the last one picked, else the first project/file option.
     fn current(&self) -> Option<&RunOption> {
-        self.options
-            .iter()
-            .find(|option| Some(option.label()) == self.selected)
-            .or_else(|| self.options.first())
+        let mut main_options = self.groups.iter().take(3).flat_map(|(_, options)| options);
+        let mut all = self.groups.iter().flat_map(|(_, options)| options);
+        all.find(|option| Some(option.label()) == self.selected)
+            .or_else(|| main_options.next())
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else { return };
+        for view in running_terminals(workspace.read(cx), cx) {
+            view.read(cx).terminal().clone().update(cx, |terminal, _| terminal.kill_active_task());
+        }
     }
 }
 
@@ -168,59 +257,96 @@ impl Render for RunWidget {
         let label = current
             .as_ref()
             .map(RunOption::label)
-            .unwrap_or_else(|| "No run options for this file".into());
-        let options = self.options.clone();
+            .unwrap_or_else(|| "No run options here".into());
+        let groups = self.groups.clone();
         let this = cx.weak_entity();
-        h_flex()
-            .gap_0p5()
+        let workspace = self.workspace.clone();
+        let status = cx.theme().status();
+        let (green, green_hover) = (status.success, status.success.opacity(0.85));
+        let enabled = current.is_some();
+        let run_button = h_flex()
+            .id("zedpp-run")
+            .h(px(24.))
+            .px_2()
+            .gap_1p5()
+            .rounded_md()
+            .max_w(px(360.))
+            .when(enabled, |button| {
+                button
+                    .bg(green)
+                    .hover(move |button| button.bg(green_hover))
+                    .cursor_pointer()
+            })
+            .when(!enabled, |button| button.bg(cx.theme().colors().element_disabled))
             .child(
-                Button::new("zedpp-run", label)
-                    .label_size(LabelSize::Small)
-                    .start_icon(
-                        Icon::new(IconName::PlayFilled)
-                            .size(IconSize::Small)
-                            .color(if current.is_some() { Color::Success } else { Color::Disabled }),
-                    )
-                    .disabled(current.is_none())
-                    .tooltip(Tooltip::text("Run (pick another option with the arrow)"))
-                    .on_click(move |_, window, cx| {
-                        if let Some(option) = &current {
-                            window.dispatch_action(option.action(), cx);
-                        }
-                    }),
+                Icon::new(IconName::PlayFilled)
+                    .size(IconSize::Small)
+                    .color(Color::Custom(gpui::white())),
             )
+            .child(
+                div().min_w_0().overflow_hidden().child(
+                    Label::new(label)
+                        .size(LabelSize::Default)
+                        .weight(gpui::FontWeight::SEMIBOLD)
+                        .color(if enabled { Color::Custom(gpui::white()) } else { Color::Disabled })
+                        .single_line()
+                        .truncate(),
+                ),
+            )
+            .tooltip(Tooltip::text("Run (the arrow lists every option)"))
+            .on_click({
+                let workspace = workspace.clone();
+                move |_, window, cx| {
+                    if let Some(option) = &current {
+                        option.run(&workspace, window, cx);
+                    }
+                }
+            });
+        h_flex()
+            .gap_1()
+            .child(run_button)
             .child(
                 PopoverMenu::new("zedpp-run-menu")
                     .anchor(Anchor::TopRight)
                     .trigger_with_tooltip(
-                        IconButton::new("zedpp-run-options", IconName::ChevronDown)
-                            .icon_size(IconSize::XSmall),
-                        Tooltip::text("Run options"),
+                        IconButton::new("zedpp-run-options", IconName::ChevronDown).icon_size(IconSize::Small),
+                        Tooltip::text("All run options"),
                     )
                     .menu(move |window, cx| {
-                        let options = options.clone();
+                        let groups = groups.clone();
                         let this = this.clone();
+                        let workspace = workspace.clone();
                         Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                            if options.is_empty() {
-                                menu = menu.header("No run configurations for this file");
+                            for (header, options) in groups.into_iter().filter(|(_, options)| !options.is_empty()) {
+                                menu = menu.header(header);
+                                for option in options {
+                                    let this = this.clone();
+                                    let workspace = workspace.clone();
+                                    menu = menu.entry(option.label(), None, move |window, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.selected = Some(option.label());
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                        option.run(&workspace, window, cx);
+                                    });
+                                }
                             }
-                            for option in options {
-                                let this = this.clone();
-                                menu = menu.entry(option.label(), None, move |window, cx| {
-                                    this.update(cx, |this, cx| {
-                                        this.selected = Some(option.label());
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                    window.dispatch_action(option.action(), cx);
-                                });
-                            }
-                            menu.separator().entry("All tasks…", None, |window, cx| {
+                            menu.separator().entry("Search all tasks…", None, |window, cx| {
                                 window.dispatch_action(Box::new(Spawn::modal()), cx)
                             })
                         }))
                     }),
             )
+            .when(self.running, |widget| {
+                widget.child(
+                    IconButton::new("zedpp-run-stop", IconName::Stop)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Error)
+                        .tooltip(Tooltip::text("Stop running tasks"))
+                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                )
+            })
     }
 }
 
