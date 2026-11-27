@@ -12,7 +12,7 @@ index 1a39d41..a449d6d 100644
 +linker = "clang"
 +rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 diff --git c/Cargo.lock w/Cargo.lock
-index 3d57d3c..dbf9b20 100644
+index 3d57d3c..1e93cbd 100644
 --- c/Cargo.lock
 +++ w/Cargo.lock
 @@ -22686,6 +22686,7 @@ dependencies = [
@@ -23,7 +23,7 @@ index 3d57d3c..dbf9b20 100644
   "zlog",
   "zlog_settings",
   "ztracing",
-@@ -22881,6 +22882,34 @@ dependencies = [
+@@ -22881,6 +22882,35 @@ dependencies = [
   "zed_extension_api 0.8.0",
  ]
  
@@ -35,6 +35,7 @@ index 3d57d3c..dbf9b20 100644
 + "editor",
 + "gpui",
 + "image",
++ "libc",
 + "log",
 + "markdown_preview",
 + "menu",

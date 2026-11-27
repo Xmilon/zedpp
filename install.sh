@@ -32,7 +32,7 @@ install -Dm755 "$kit/script/zedpp-install" "$src/script/zedpp-install"
 # 4 jobs keeps a 16 GB machine responsive; raise ZEDPP_JOBS if you have more RAM.
 (cd "$src" && nice -n 15 cargo build --profile zedpp -p zed -j "${ZEDPP_JOBS:-4}")
 
-install -Dm755 "$kit/bin/zedpp" "$kit/bin/zedpp-preview" -t "$HOME/.local/bin"
+install -Dm755 "$kit/bin/zedpp" "$kit/bin/zedpp-preview" "$kit/bin/zedpp-update" -t "$HOME/.local/bin"
 mkdir -p "$HOME/.config/zed/addons"
 for addon in "$kit"/addons/*/; do
   name=$(basename "$addon")

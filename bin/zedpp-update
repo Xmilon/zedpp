@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Moves Zed++ onto a newer Zed release.
+#   zedpp-update --check     say whether a newer stable Zed exists (no changes)
+#   zedpp-update [vX.Y.Z]    rebase onto the latest stable (or the given) tag
+# It saves your current changes into the kit first (export.sh), builds the new version in a
+# separate checkout, runs the add-on tests, and only then swaps it in and installs it.
+# Your running Zed++ and current checkout stay untouched until everything passed.
+set -euo pipefail
+kit=${ZEDPP_KIT:-$HOME/Projects/zedpp-kit}
+src=${ZEDPP_SRC:-$HOME/Projects/zedpp}
+next=$src.next
+current=$(cat "$kit/ZED_VERSION")
+jobs=${ZEDPP_JOBS:-4}
+
+latest_stable() {
+  git ls-remote --tags --refs https://github.com/zed-industries/zed 'v*' |
+    sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1
+}
+
+if [[ ${1:-} == --check ]]; then
+  latest=$(latest_stable)
+  if [[ $latest == "$current" ]]; then
+    echo "Zed++ is on $current, the latest stable Zed."
+  else
+    echo "Zed++ is on $current; Zed $latest is out. Run: zedpp-update"
+  fi
+  exit 0
+fi
+
+target=${1:-$(latest_stable)}
+if [[ $target == "$current" ]]; then
+  echo "Already on $target."
+  exit 0
+fi
+echo "Updating Zed++ from $current to $target"
+
+"$kit/export.sh"
+
+rm -rf "$next"
+git clone --depth 1 --branch "$target" https://github.com/zed-industries/zed "$next"
+# The patch's base files are needed for a three-way merge.
+git -C "$next" fetch --depth 1 origin tag "$current" --no-tags
+
+if ! git -C "$next" apply -3 "$kit/patches/zed.patch"; then
+  echo >&2
+  echo "The Zed++ patch conflicts with $target in these files:" >&2
+  git -C "$next" diff --name-only --diff-filter=U >&2
+  echo "Fix the <<<<<<< markers in $next, then run: ZEDPP_SRC=$next $kit/install.sh" >&2
+  echo "Your current Zed++ ($current) is unchanged." >&2
+  exit 1
+fi
+# `apply -3` stages its result; unstage so `git diff HEAD` (export.sh) keeps working.
+git -C "$next" reset -q
+cp -r "$kit/crates/zedpp_addons" "$next/crates/"
+install -Dm755 "$kit/script/zedpp-install" "$next/script/zedpp-install"
+
+# Reuse the old build cache: only crates Zed changed get rebuilt.
+export CARGO_TARGET_DIR=$src/target
+(cd "$next" && nice -n 15 cargo build --profile zedpp -p zed -j "$jobs")
+(cd "$next" && nice -n 15 cargo test --profile zedpp -p zedpp_addons -j "$jobs")
+unset CARGO_TARGET_DIR
+
+mv "$src/target" "$next/target"
+rm -rf "$src.old"
+mv "$src" "$src.old"
+mv "$next" "$src"
+echo "$target" >"$kit/ZED_VERSION"
+"$src/script/zedpp-install"
+"$kit/export.sh"
+echo "Zed++ is now on $target. The previous checkout is in $src.old (delete it once happy)."
+echo "Commit the kit:  cd $kit && git add -A && git commit -m 'Zed $target' && git push"

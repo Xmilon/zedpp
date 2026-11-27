@@ -19,11 +19,14 @@ set `ZEDPP_JOBS=8` if you have the RAM.
 
 | Feature | Where | How to use |
 |---|---|---|
-| Database panel (SQLite) | `crates/zedpp_addons/src/database.rs` | Dock icon or `zedpp database: toggle focus`. Browse `.db` files, click a table, run SQL, resize columns/sidebar by dragging. |
-| SQL query files | same | Panel's file button makes `query.sql`; `-- db: dev.db` picks the database; **Ctrl+Enter** runs the statement under the cursor (or the selection). |
-| Markdown preview panel | `src/markdown.rs` | Dock icon or `zedpp markdown: toggle focus`; follows the Markdown file you edit. |
-| Live HTML preview | `src/preview.rs` + `bin/zedpp-preview` | Eye button in the status bar opens a browser window that reloads on save; click again to close. |
-| Task/keymap add-ons | `bin/zedpp` + `addons/` | `zedpp list`, `zedpp new NAME`, `zedpp enable/disable NAME` (run configs, SQLite tasks, Claude console, ...). |
+| Run button | `src/run_widget.rs` | Green **Run** in the title bar runs the best option for the file; the arrow lists every option (project, add-ons, this file, all tasks). Red stop button while a task runs. |
+| Minecraft / Sunrise | `src/contributions.rs` | NeoForge/Fabric/Forge mods: run client/server, data generation, build jar, Fabric sources. Sunrise mods: run, build, check, WASM, search hooks. All from the Run button. |
+| Database panel | `src/database.rs`, `src/db_engine.rs`, `src/sql.rs` | SQLite files in the project plus MySQL/MariaDB and Postgres from `~/.config/zed/zedpp/connections.json` (passwords come from an environment variable, never the file). Click a table to browse 500 rows a page; double-click a cell to edit; + / trash / NULL buttons; click a header to sort; filter box (a `WHERE` condition for tables, a text search for query results); Cancel stops a long query. |
+| SQL query files | same | Panel's file button makes `query.sql`; `-- db: dev.db` (or a connection name) picks the database; **Ctrl+Enter** or right-click runs the statement under the cursor or the selection; "Run SQL File" runs it all. |
+| Markdown and HTML preview panel | `src/markdown.rs`, `src/html.rs` | Dock icon; follows the Markdown or HTML file you edit. HTML is rendered by headless Chromium and refreshes as you type. |
+| Live HTML preview window | `src/preview.rs` + `bin/zedpp-preview` | Eye button in the status bar opens a browser window that reloads on save; click again to close. |
+| Hooks | `src/contributions.rs` | `run`, `contextMenu`, `statusBar` and `onSave` entries in any add-on's `addon.json`. See [HOOKS.md](HOOKS.md). |
+| Task/keymap add-ons | `bin/zedpp` + `addons/` | `zedpp list`, `zedpp new NAME`, `zedpp enable/disable NAME`. |
 
 ## Adding your own native feature
 
@@ -40,5 +43,11 @@ Hold the `Project` instead, or defer with `cx.spawn`.
 
 ## Updating to a newer Zed
 
-Change `ZED_VERSION`, delete or move `~/Projects/zedpp`, run `install.sh`. If the patch no longer
-applies, the conflicts are small (about 40 lines across 6 files, in `patches/zed.patch`).
+```bash
+zedpp-update --check   # is there a newer stable Zed?
+zedpp-update           # move Zed++ onto it
+```
+
+`zedpp-update` saves your changes into the kit, builds the new version in a separate checkout
+(`~/Projects/zedpp.next`), runs the add-on tests, and swaps it in only if all of that passed.
+If the patch conflicts, it stops, lists the files, and leaves your current Zed++ alone.

@@ -7,10 +7,12 @@ use workspace::Workspace;
 
 mod contributions;
 mod database;
+mod db_engine;
 mod html;
 mod markdown;
 mod preview;
 mod run_widget;
+mod sql;
 
 pub fn init(cx: &mut App) {
     preview::init(cx);
