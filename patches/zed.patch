@@ -1,3 +1,16 @@
+diff --git c/.cargo/config.toml w/.cargo/config.toml
+index 1a39d41..a449d6d 100644
+--- c/.cargo/config.toml
++++ w/.cargo/config.toml
+@@ -22,3 +22,8 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+ 
+ [env]
+ MACOSX_DEPLOYMENT_TARGET = "12.0"
++
++# zedpp: link with mold (much faster relinks)
++[target.x86_64-unknown-linux-gnu]
++linker = "clang"
++rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 diff --git c/Cargo.lock w/Cargo.lock
 index 3d57d3c..88eba3f 100644
 --- c/Cargo.lock
