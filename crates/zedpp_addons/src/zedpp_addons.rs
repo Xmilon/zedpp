@@ -10,9 +10,12 @@ mod database;
 mod db_engine;
 mod html;
 mod markdown;
+mod mc_registry;
+mod mc_tools;
 mod preview;
 mod run_widget;
 mod sql;
+mod sunrise_hooks;
 
 pub fn init(cx: &mut App) {
     preview::init(cx);
@@ -20,6 +23,9 @@ pub fn init(cx: &mut App) {
     markdown::init(cx);
     run_widget::init(cx);
     contributions::init(cx);
+    mc_registry::init(cx);
+    mc_tools::init(cx);
+    sunrise_hooks::init(cx);
 }
 
 /// Lowercase extension of the file an editor shows, e.g. `"sql"`.

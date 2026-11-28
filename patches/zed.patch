@@ -1,20 +1,7 @@
-diff --git c/.cargo/config.toml w/.cargo/config.toml
-index 1a39d41..a449d6d 100644
---- c/.cargo/config.toml
-+++ w/.cargo/config.toml
-@@ -22,3 +22,8 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
- 
- [env]
- MACOSX_DEPLOYMENT_TARGET = "12.0"
-+
-+# zedpp: link with mold (much faster relinks)
-+[target.x86_64-unknown-linux-gnu]
-+linker = "clang"
-+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
-diff --git c/Cargo.lock w/Cargo.lock
+diff --git c/Cargo.lock i/Cargo.lock
 index 3d57d3c..2677434 100644
 --- c/Cargo.lock
-+++ w/Cargo.lock
++++ i/Cargo.lock
 @@ -22686,6 +22686,7 @@ dependencies = [
   "zed_actions",
   "zed_credentials_provider",
@@ -63,10 +50,10 @@ index 3d57d3c..2677434 100644
  [[package]]
  name = "zeno"
  version = "0.3.3"
-diff --git c/Cargo.toml w/Cargo.toml
+diff --git c/Cargo.toml i/Cargo.toml
 index a090642..e2db4e1 100644
 --- c/Cargo.toml
-+++ w/Cargo.toml
++++ i/Cargo.toml
 @@ -248,6 +248,7 @@ members = [
      "crates/x_ai",
      "crates/x_ai_subscribed",
@@ -98,6 +85,19 @@ index a090642..e2db4e1 100644
 +
 +[profile.zedpp.package]
 +zed = { codegen-units = 16 }
+diff --git c/.cargo/config.toml w/.cargo/config.toml
+index 1a39d41..a449d6d 100644
+--- c/.cargo/config.toml
++++ w/.cargo/config.toml
+@@ -22,3 +22,8 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+ 
+ [env]
+ MACOSX_DEPLOYMENT_TARGET = "12.0"
++
++# zedpp: link with mold (much faster relinks)
++[target.x86_64-unknown-linux-gnu]
++linker = "clang"
++rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 diff --git c/assets/keymaps/default-linux.json w/assets/keymaps/default-linux.json
 index 234072e..3aeb334 100644
 --- c/assets/keymaps/default-linux.json
