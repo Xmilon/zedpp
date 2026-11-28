@@ -20,10 +20,10 @@ set `ZEDPP_JOBS=8` if you have the RAM.
 | Feature | Where | How to use |
 |---|---|---|
 | Run button | `src/run_widget.rs` | Green **Run** in the title bar runs the best option for the file; the arrow lists every option (project, add-ons, this file, all tasks). Red stop button while a task runs. |
-| Minecraft / Sunrise | `src/contributions.rs` | NeoForge/Fabric/Forge mods: run client/server, data generation, build jar, Fabric sources. Sunrise mods: run, build, check, WASM, search hooks. All from the Run button. |
+| Minecraft / Sunrise | `src/contributions.rs` | NeoForge/Fabric/Forge mods: run client/server, data generation, build jar, Fabric sources. Sunrise mods: run, build, check, API uses, tests, search hooks, pin SDK, release check, WASM (nightly). All from the Run button. |
 | Database panel | `src/database.rs`, `src/db_engine.rs`, `src/sql.rs` | SQLite files in the project plus MySQL/MariaDB and Postgres from `~/.config/zed/zedpp/connections.json` (passwords come from an environment variable, never the file). Click a table to browse 500 rows a page; double-click a cell to edit; + / trash / NULL buttons; click a header to sort; filter box (a `WHERE` condition for tables, a text search for query results); Cancel stops a long query. |
 | SQL query files | same | Panel's file button makes `query.sql`; `-- db: dev.db` (or a connection name) picks the database; **Ctrl+Enter** or right-click runs the statement under the cursor or the selection; "Run SQL File" runs it all. |
-| Markdown and HTML preview panel | `src/markdown.rs`, `src/html.rs` | Dock icon; follows the Markdown or HTML file you edit. HTML is rendered by headless Chromium and refreshes as you type. |
+| Preview panel | `src/markdown.rs`, `src/html.rs`, `src/browser.rs` | Dock icon. Markdown files: Zed's Markdown preview. Anything else: a small live browser (headless Chromium over DevTools): clickable, scrollable, typeable, address bar for any URL such as `localhost:3000`. HTML follows the buffer as you type. Chromium runs only while the panel is open and stops when the page's tab closes (about 370 MB while running). |
 | Live HTML preview window | `src/preview.rs` + `bin/zedpp-preview` | Eye button in the status bar opens a browser window that reloads on save; click again to close. |
 | Hooks | `src/contributions.rs` | `run`, `contextMenu`, `statusBar` and `onSave` entries in any add-on's `addon.json`. See [HOOKS.md](HOOKS.md). |
 | Task/keymap add-ons | `bin/zedpp` + `addons/` | `zedpp list`, `zedpp new NAME`, `zedpp enable/disable NAME`. |

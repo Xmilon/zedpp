@@ -1,13 +1,14 @@
 //! Markdown preview as a dock panel: follows whichever Markdown file you are editing.
 //! Reuses Zed's own preview view, so rendering (tables, mermaid, images) matches the built-in one.
-//! HTML files show a picture rendered by headless Chromium (see `html.rs`), updated as you type.
+//! Any other file shows a small live browser (see `html.rs`): HTML/SVG/images follow the file,
+//! other files leave the page as it is, and the address bar takes any URL (e.g. a dev server).
 
 use editor::Editor;
 use gpui::{Action, App, Entity, EventEmitter, FocusHandle, Focusable, Subscription, actions, px};
 use markdown_preview::markdown_preview_view::{MarkdownPreviewMode, MarkdownPreviewView};
-use ui::{Tooltip, prelude::*};
+use ui::prelude::*;
 
-use crate::html::HtmlPreview;
+use crate::html::{BrowserView, is_web_file};
 use workspace::{
     Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -34,13 +35,20 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Markdown,
+    Latex,
+    Browser,
+}
+
 pub struct MarkdownPanel {
     preview: Option<Entity<MarkdownPreviewView>>,
     focus_handle: FocusHandle,
     position: DockPosition,
     zoomed: bool,
-    active_is_html: bool,
-    html: Entity<HtmlPreview>,
+    mode: Mode,
+    browser: Entity<BrowserView>,
     _workspace_subscription: Subscription,
 }
 
@@ -51,8 +59,8 @@ impl MarkdownPanel {
             focus_handle: cx.focus_handle(),
             position: DockPosition::Right,
             zoomed: false,
-            active_is_html: false,
-            html: cx.new(|_| HtmlPreview::new()),
+            mode: Mode::Markdown,
+            browser: cx.new(|cx| BrowserView::new(window, cx)),
             _workspace_subscription: cx.observe_in(&workspace, window, Self::adopt_markdown_editor),
         }
     }
@@ -65,19 +73,30 @@ impl MarkdownPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_html = matches!(
-            crate::active_extension(workspace.read(cx), cx).as_deref(),
-            Some("html" | "htm")
-        );
-        if is_html != self.active_is_html {
-            self.active_is_html = is_html;
+        let Some(editor) = workspace.read(cx).active_item_as::<Editor>(cx) else { return };
+        let path = editor
+            .read(cx)
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .and_then(|buffer| buffer.read(cx).file()?.as_local().map(|file| file.abs_path(cx)));
+        let extension = crate::editor_extension(editor.read(cx), cx).unwrap_or_default();
+        let mode = match extension.as_str() {
+            "md" | "markdown" | "mdx" => Mode::Markdown,
+            "tex" | "latex" => Mode::Latex,
+            _ if path.is_none() => self.mode,
+            _ => Mode::Browser,
+        };
+        if mode != self.mode {
+            self.mode = mode;
             cx.notify();
         }
-        if is_html
-            && let Some(editor) = workspace.read(cx).active_item_as::<Editor>(cx)
-            && self.html.read(cx).editor_id() != Some(editor.entity_id())
+        if mode == Mode::Browser
+            && is_web_file(&extension)
+            && let Some(path) = path
+            && self.browser.read(cx).followed_editor() != Some(editor.entity_id())
         {
-            self.html.update(cx, |html, cx| html.set_editor(editor, cx));
+            self.browser.update(cx, |browser, cx| browser.follow(editor.clone(), path, window, cx));
         }
         if self.preview.is_some() {
             return;
@@ -101,41 +120,20 @@ impl MarkdownPanel {
 }
 
 impl Render for MarkdownPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.active_is_html {
-            let html = self.html.clone();
-            return v_flex()
-                .size_full()
-                .child(
-                    h_flex()
-                        .px_2()
-                        .py_1()
-                        .gap_1()
-                        .border_b_1()
-                        .border_color(cx.theme().colors().border)
-                        .child(
-                            Label::new("HTML · rendered by Chromium, updates as you type")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            IconButton::new("zedpp-html-reload", IconName::RotateCw)
-                                .icon_size(IconSize::Small)
-                                .tooltip(Tooltip::text("Render again"))
-                                .on_click(move |_, _, cx| html.update(cx, |html, cx| html.reload(cx))),
-                        )
-                        .child(
-                            IconButton::new("zedpp-html-open-browser", IconName::ArrowUpRight)
-                                .icon_size(IconSize::Small)
-                                .tooltip(Tooltip::text("Open the live page in a browser window (clickable)"))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(crate::preview::Toggle), cx)
-                                }),
-                        ),
-                )
-                .child(div().flex_1().min_h_0().child(self.html.clone()))
-                .into_any_element();
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        match self.mode {
+            Mode::Browser => return self.browser.clone().into_any_element(),
+            Mode::Latex => {
+                return div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(Label::new("LaTeX preview is not built in yet.").color(Color::Muted))
+                    .into_any_element();
+            }
+            Mode::Markdown => {}
         }
         match &self.preview {
             Some(preview) => div().size_full().child(preview.clone()).into_any_element(),
@@ -149,6 +147,9 @@ impl Render for MarkdownPanel {
 
 impl Focusable for MarkdownPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.mode == Mode::Browser {
+            return self.browser.focus_handle(cx);
+        }
         match &self.preview {
             Some(preview) => preview.focus_handle(cx),
             None => self.focus_handle.clone(),
@@ -189,7 +190,7 @@ impl Panel for MarkdownPanel {
     }
 
     fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
-        Some("Markdown Preview")
+        Some("Preview (Markdown, browser)")
     }
 
     fn toggle_action(&self) -> Box<dyn Action> {
@@ -198,6 +199,11 @@ impl Panel for MarkdownPanel {
 
     fn activation_priority(&self) -> u32 {
         51
+    }
+
+    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+        // Chromium only runs while the panel is open.
+        self.browser.update(cx, |browser, cx| browser.set_visible(active, cx));
     }
 
     fn is_zoomed(&self, _: &Window, _: &App) -> bool {

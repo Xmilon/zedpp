@@ -3,8 +3,8 @@
 //! `src/<name>.rs` with `pub fn init(cx: &mut App)`, then add `mod <name>;` and `<name>::init(cx);`.
 
 use gpui::App;
-use workspace::Workspace;
 
+mod browser;
 mod contributions;
 mod database;
 mod db_engine;
@@ -31,8 +31,3 @@ pub(crate) fn editor_extension(editor: &editor::Editor, cx: &App) -> Option<Stri
         .map(|extension| extension.to_string_lossy().to_lowercase())
 }
 
-/// Extension of the active editor's file in this workspace.
-pub(crate) fn active_extension(workspace: &Workspace, cx: &App) -> Option<String> {
-    let editor = workspace.active_item_as::<editor::Editor>(cx)?;
-    editor_extension(editor.read(cx), cx)
-}

@@ -328,16 +328,20 @@ pub fn project_options(file: &FileContext) -> Vec<Contribution> {
             command(label, "cargo", &full, &dir)
         };
         options.push(sunrise("Sunrise: run the game with this mod", &["run"]));
-        options.push(sunrise("Sunrise: build mod", &["build"]));
+        options.push(sunrise("Sunrise: build mod (.smod)", &["build"]));
         options.push(sunrise("Sunrise: check mod", &["check"]));
-        options.push(sunrise("Sunrise: build as WASM", &["build", "--wasm"]));
+        options.push(sunrise("Sunrise: check which API it uses", &["check", "--uses"]));
+        options.push(command("Sunrise: run tests", "cargo", &["test"], &dir));
         options.push(command(
             "Sunrise: search API hooks…",
             "bash",
-            &["-c", "read -rp 'Search Sunrise hooks for: ' q && cargo sunrise-mod hooks \"$q\""],
+            &["-c", "read -rp 'Search Sunrise hooks for: ' q && cargo sunrise-mod hooks \"$q\" --all"],
             &dir,
         ));
-        options.push(sunrise("Sunrise: update SDK", &["update"]));
+        options.push(sunrise("Sunrise: pin newest SDK build (reports breakage)", &["pin"]));
+        options.push(sunrise("Sunrise: release check", &["release", "--check"]));
+        // shortcut: `build --wasm` is nightly-only per the Sunrise tool; listed so it is reachable
+        options.push(sunrise("Sunrise: build as WASM (nightly tool)", &["build", "--wasm"]));
     }
     if let Some(dir) = file.find_up("gradlew") {
         let build_script = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties"]

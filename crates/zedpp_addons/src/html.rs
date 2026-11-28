@@ -1,157 +1,36 @@
-//! HTML preview rendered by a real browser engine: headless Chromium screenshots the page
-//! (CSS, fonts, images and JS that runs on load) and the panel shows the picture, refreshed as
-//! you type. It is a picture, so it is not clickable; "Open in browser" gives the live page.
+//! The preview panel's mini browser: a live, clickable page from headless Chromium (see
+//! `browser.rs`). It follows the file you edit (HTML updates as you type), takes any URL in its
+//! address bar (e.g. a dev server on localhost), and shuts Chromium down when the file's tab
+//! closes or the panel is hidden.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
-use anyhow::Context as _;
 use editor::{Editor, EditorEvent};
-use gpui::{Entity, Subscription, Task, WeakEntity, canvas, img, px};
-use ui::prelude::*;
+use futures::StreamExt as _;
+use gpui::{
+    Bounds, Entity, FocusHandle, Focusable, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, RenderImage, ScrollEvent, Subscription, Task, WeakEntity,
+    canvas, img, px,
+};
+use serde_json::json;
+use smallvec::SmallVec;
+use ui::{Tooltip, prelude::*};
 
-/// Logical height of the rendered page; taller pages are cut off here.
-// shortcut: fixed height, not the page's real height; raise it if long pages get cut
-const PAGE_HEIGHT: f32 = 2400.;
-const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
-static RENDER_ID: AtomicUsize = AtomicUsize::new(0);
+use crate::browser::{BrowserEvent, BrowserHandle, key_fields};
 
-pub struct HtmlPreview {
-    editor: Option<WeakEntity<Editor>>,
-    image: Option<(PathBuf, f32)>,
-    status: Option<String>,
-    /// Width the panel had at the last paint, and the screen scale; set while painting.
-    width: Rc<Cell<f32>>,
-    scale: Rc<Cell<f32>>,
-    _render: Task<()>,
-    _editor_subscription: Option<Subscription>,
+/// Files the browser can show by themselves; other files leave the current page alone.
+pub fn is_web_file(extension: &str) -> bool {
+    matches!(
+        extension,
+        "html" | "htm" | "xhtml" | "svg" | "xml" | "json" | "txt" | "png" | "jpg" | "jpeg" | "gif" | "webp"
+    )
 }
 
-impl HtmlPreview {
-    pub fn new() -> Self {
-        Self {
-            editor: None,
-            image: None,
-            status: None,
-            width: Rc::new(Cell::new(0.)),
-            scale: Rc::new(Cell::new(1.)),
-            _render: Task::ready(()),
-            _editor_subscription: None,
-        }
-    }
-
-    pub fn editor_id(&self) -> Option<gpui::EntityId> {
-        self.editor.as_ref().map(|editor| editor.entity_id())
-    }
-
-    pub fn set_editor(&mut self, editor: Entity<Editor>, cx: &mut Context<Self>) {
-        self._editor_subscription = Some(cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
-            if matches!(event, EditorEvent::BufferEdited | EditorEvent::Saved) {
-                this.schedule_render(Duration::from_millis(400), cx);
-            }
-        }));
-        self.editor = Some(editor.downgrade());
-        self.schedule_render(Duration::ZERO, cx);
-    }
-
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.schedule_render(Duration::ZERO, cx);
-    }
-
-    fn schedule_render(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.as_ref().and_then(|editor| editor.upgrade()) else { return };
-        let buffer = editor.read(cx).buffer().read(cx);
-        let html = buffer.snapshot(cx).text();
-        let base_dir = buffer
-            .as_singleton()
-            .and_then(|buffer| buffer.read(cx).file()?.as_local().map(|file| file.abs_path(cx)))
-            .and_then(|path| path.parent().map(Path::to_path_buf));
-        let width = self.width.get().max(320.);
-        let scale = self.scale.get();
-        self._render = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            let result = cx
-                .background_spawn(async move { render_html(&html, base_dir.as_deref(), width, scale) })
-                .await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(path) => {
-                        if let Some((old, _)) = this.image.replace((path, width)) {
-                            std::fs::remove_file(old).ok();
-                        }
-                        this.status = None;
-                    }
-                    Err(error) => this.status = Some(format!("{error:#}")),
-                }
-                cx.notify();
-            })
-            .ok();
-        });
-    }
-}
-
-impl Render for HtmlPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (width, scale) = (self.width.clone(), self.scale.clone());
-        let this = cx.weak_entity();
-        // Measure the panel; re-render the page when its width changes noticeably.
-        let measure = canvas(
-            move |bounds, window, cx| {
-                scale.set(window.scale_factor());
-                let new_width = f32::from(bounds.size.width);
-                if (new_width - width.get()).abs() > 40. {
-                    width.set(new_width);
-                    cx.defer(move |cx| {
-                        this.update(cx, |this, cx| this.schedule_render(Duration::from_millis(150), cx))
-                            .ok();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        let content = match (&self.image, &self.status) {
-            (_, Some(status)) => div()
-                .p_4()
-                .child(Label::new(status.clone()).color(Color::Error))
-                .into_any_element(),
-            (Some((path, rendered_width)), None) => img(path.clone())
-                .w(px(*rendered_width))
-                .h(px(PAGE_HEIGHT))
-                .into_any_element(),
-            (None, None) => div()
-                .p_4()
-                .child(Label::new("Rendering…").color(Color::Muted))
-                .into_any_element(),
-        };
-        div()
-            .id("zedpp-html-preview")
-            .relative()
-            .size_full()
-            .overflow_y_scroll()
-            .child(measure)
-            .child(content)
-    }
-}
-
-fn find_browser() -> Option<PathBuf> {
-    // Brave's headless mode hangs on some setups, so it is the last resort.
-    let path = std::env::var_os("PATH")?;
-    ["chromium", "google-chrome-stable", "google-chrome", "brave"]
-        .iter()
-        .find_map(|name| {
-            std::env::split_paths(&path)
-                .map(|dir| dir.join(name))
-                .find(|candidate| candidate.is_file())
-        })
-}
-
-fn file_url(path: &Path) -> String {
+pub fn file_url(path: &Path) -> String {
     let mut url = String::from("file://");
     for ch in path.to_string_lossy().chars() {
         match ch {
@@ -166,59 +45,402 @@ fn file_url(path: &Path) -> String {
     url
 }
 
-/// Adds `<base href>` so relative links (CSS, images, scripts) resolve next to the real file,
-/// even though the page is rendered from a temporary copy of the unsaved buffer.
-fn with_base(html: &str, base_dir: Option<&Path>) -> String {
-    let Some(dir) = base_dir else { return html.to_string() };
-    let base = format!("<base href=\"{}/\">", file_url(dir));
-    let lower = html.to_ascii_lowercase();
-    match lower.find("<head").and_then(|start| lower[start..].find('>').map(|end| start + end + 1)) {
-        Some(insert_at) => format!("{}{base}{}", &html[..insert_at], &html[insert_at..]),
-        None => format!("{base}{html}"),
+/// What the address bar turns into a URL: `localhost:3000` → http, an existing path → file,
+/// anything else without a scheme → https.
+fn normalize_url(text: &str) -> String {
+    let text = text.trim();
+    if text.contains("://") || text.starts_with("about:") || text.starts_with("data:") {
+        text.to_string()
+    } else if text.starts_with("localhost") || text.starts_with("127.0.0.1") || text.starts_with("0.0.0.0") {
+        format!("http://{text}")
+    } else if text.starts_with('/') || text.starts_with('~') {
+        let expanded = match text.strip_prefix("~/") {
+            Some(rest) => std::env::var_os("HOME").map_or(PathBuf::from(text), |home| PathBuf::from(home).join(rest)),
+            None => PathBuf::from(text),
+        };
+        file_url(&expanded)
+    } else {
+        format!("https://{text}")
     }
 }
 
-fn render_html(html: &str, base_dir: Option<&Path>, width: f32, scale: f32) -> anyhow::Result<PathBuf> {
-    let browser = find_browser()
-        .context("HTML preview needs Chromium. Install it with: sudo pacman -S chromium")?;
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = runtime.join("zedpp-html-preview");
-    std::fs::create_dir_all(&dir)?;
-    let id = format!("{}-{}", std::process::id(), RENDER_ID.fetch_add(1, Ordering::Relaxed));
-    let page = dir.join(format!("page-{id}.html"));
-    let shot = dir.join(format!("shot-{id}.png"));
-    std::fs::write(&page, with_base(html, base_dir))?;
-    let mut child = Command::new(&browser)
-        .args([
-            "--headless",
-            "--disable-gpu",
-            "--hide-scrollbars",
-            "--no-first-run",
-            "--no-default-browser-check",
-        ])
-        // One profile per Zed++ process, so it never touches your real browser profile.
-        .arg(format!("--user-data-dir={}", dir.join(format!("profile-{}", std::process::id())).display()))
-        .arg(format!("--window-size={},{}", width.round() as u32, PAGE_HEIGHT as u32))
-        .arg(format!("--force-device-scale-factor={scale}"))
-        .arg(format!("--screenshot={}", shot.display()))
-        .arg(file_url(&page))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("could not start {}", browser.display()))?;
-    let deadline = Instant::now() + RENDER_TIMEOUT;
-    while child.try_wait()?.is_none() {
-        if Instant::now() > deadline {
-            child.kill().ok();
-            child.wait().ok();
-            break;
+struct Followed {
+    editor: WeakEntity<Editor>,
+    path: PathBuf,
+    _subscriptions: [Subscription; 2],
+}
+
+pub struct BrowserView {
+    handle: Option<BrowserHandle>,
+    frame: Option<Arc<RenderImage>>,
+    /// Page to show; kept while hidden so the page comes back when the panel opens again.
+    url: Option<String>,
+    followed: Option<Followed>,
+    visible: bool,
+    status: Option<String>,
+    address: Entity<Editor>,
+    focus_handle: FocusHandle,
+    /// Page area in window coordinates and the screen scale; set while painting.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    scale: Rc<Cell<f32>>,
+    size_sent: (u32, u32),
+    pending_address: Option<String>,
+    _events: Task<()>,
+    _edit: Task<()>,
+}
+
+impl BrowserView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let address = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("URL, localhost:3000, or a file path", window, cx);
+            editor
+        });
+        Self {
+            handle: None,
+            frame: None,
+            url: None,
+            followed: None,
+            visible: false,
+            status: None,
+            address,
+            focus_handle: cx.focus_handle(),
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            scale: Rc::new(Cell::new(1.)),
+            size_sent: (0, 0),
+            pending_address: None,
+            _events: Task::ready(()),
+            _edit: Task::ready(()),
         }
-        std::thread::sleep(Duration::from_millis(30));
     }
-    std::fs::remove_file(&page).ok();
-    anyhow::ensure!(shot.is_file(), "{} did not produce a picture of the page", browser.display());
-    Ok(shot)
+
+    pub fn followed_editor(&self) -> Option<gpui::EntityId> {
+        self.followed.as_ref().map(|followed| followed.editor.entity_id())
+    }
+
+    /// Shows `path` (edited in `editor`). The browser closes when that editor goes away.
+    pub fn follow(&mut self, editor: Entity<Editor>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let edits = cx.subscribe_in(&editor, window, |this, editor, event: &EditorEvent, _, cx| {
+            if matches!(event, EditorEvent::BufferEdited) {
+                this.live_update(editor.clone(), cx);
+            }
+        });
+        let closed = cx.observe_release(&editor, |this, _, cx| {
+            this.followed = None;
+            this.url = None;
+            this.stop(cx);
+        });
+        let url = file_url(&path);
+        self.followed = Some(Followed { editor: editor.downgrade(), path, _subscriptions: [edits, closed] });
+        self.navigate(url, cx);
+    }
+
+    /// Opens or hides the browser with the panel; hidden means no Chromium running.
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.visible = visible;
+        if !visible {
+            self.stop(cx);
+        } else if let Some(url) = self.url.clone() {
+            self.navigate(url, cx);
+        }
+    }
+
+    fn navigate(&mut self, url: String, cx: &mut Context<Self>) {
+        self.url = Some(url.clone());
+        if !self.visible {
+            return;
+        }
+        self.ensure_started(cx);
+        if let Some(handle) = &self.handle {
+            handle.navigate(&url);
+        }
+        cx.notify();
+    }
+
+    fn ensure_started(&mut self, cx: &mut Context<Self>) {
+        if self.handle.is_some() {
+            return;
+        }
+        let size = self.bounds.get().size;
+        let (width, height) = if size.width > px(50.) {
+            (f32::from(size.width) as u32, f32::from(size.height) as u32)
+        } else {
+            (800, 600)
+        };
+        let (handle, mut events) = BrowserHandle::start(width, height, self.scale.get());
+        self.size_sent = (width, height);
+        self.handle = Some(handle);
+        self.status = None;
+        self._events = cx.spawn(async move |this, cx| {
+            while let Some(event) = events.next().await {
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        match event {
+                            BrowserEvent::Frame { frame, ack } => {
+                                let image = Arc::new(RenderImage::new(SmallVec::from_elem(frame, 1)));
+                                if let Some(old) = this.frame.replace(image) {
+                                    cx.drop_image(old, None);
+                                }
+                                if let Some(handle) = &this.handle {
+                                    handle.ack_frame(ack);
+                                }
+                            }
+                            BrowserEvent::Url(url) => {
+                                if !url.starts_with("data:") && !url.starts_with("about:") {
+                                    this.url = Some(url.clone());
+                                }
+                                this.address_text(url, cx);
+                            }
+                            BrowserEvent::Closed(error) => {
+                                this.status = error;
+                                this.handle = None;
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.handle = None;
+        self._events = Task::ready(());
+        if let Some(old) = self.frame.take() {
+            cx.drop_image(old, None);
+        }
+        cx.notify();
+    }
+
+    fn address_text(&mut self, url: String, cx: &mut Context<Self>) {
+        // Setting editor text needs the window, which `render` has.
+        self.pending_address = Some(url);
+        cx.notify();
+    }
+
+    /// HTML follows the buffer as you type: the page keeps its file URL (so relative links work)
+    /// and its document is rewritten after a short pause.
+    fn live_update(&mut self, editor: Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(followed) = &self.followed else { return };
+        let is_html = matches!(
+            followed.path.extension().and_then(|extension| extension.to_str()),
+            Some("html" | "htm" | "xhtml")
+        );
+        if !is_html || self.url.as_deref() != Some(file_url(&followed.path).as_str()) {
+            return;
+        }
+        self._edit = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            this.update(cx, |this, cx| {
+                let text = editor.read(cx).buffer().read(cx).snapshot(cx).text();
+                if let Some(handle) = &this.handle {
+                    handle.write_document(&text);
+                }
+            })
+            .ok();
+        });
+    }
+
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.address.read(cx).text(cx);
+        if text.trim().is_empty() {
+            return;
+        }
+        // A typed address stops following the file.
+        self.followed = None;
+        self.navigate(normalize_url(&text), cx);
+        window.focus(&self.focus_handle, cx);
+    }
+
+    fn command(&self, method: &str, params: serde_json::Value) {
+        if let Some(handle) = &self.handle {
+            handle.command(method, params);
+        }
+    }
+
+    fn local(&self, position: gpui::Point<Pixels>) -> (f32, f32) {
+        let origin = self.bounds.get().origin;
+        (f32::from(position.x - origin.x), f32::from(position.y - origin.y))
+    }
+
+    fn mouse(&self, kind: &str, position: gpui::Point<Pixels>, pressed: bool, clicks: usize, modifiers: Modifiers) {
+        let (x, y) = self.local(position);
+        self.command(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": kind, "x": x, "y": y,
+                "button": if pressed || kind != "mouseMoved" { "left" } else { "none" },
+                "buttons": u8::from(pressed),
+                "clickCount": clicks,
+                "modifiers": modifier_bits(modifiers),
+            }),
+        );
+    }
+
+    fn key(&self, event: &KeyDownEvent) {
+        let keystroke = &event.keystroke;
+        let Some((key, code, text)) = key_fields(&keystroke.key, keystroke.key_char.as_deref()) else { return };
+        let shortcut = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let text = if shortcut { None } else { text };
+        let mut down = json!({
+            "type": if text.is_some() { "keyDown" } else { "rawKeyDown" },
+            "key": key, "windowsVirtualKeyCode": code, "modifiers": modifier_bits(keystroke.modifiers),
+        });
+        if let Some(text) = text {
+            down["text"] = text.into();
+        }
+        self.command("Input.dispatchKeyEvent", down);
+        self.command(
+            "Input.dispatchKeyEvent",
+            json!({ "type": "keyUp", "key": key, "windowsVirtualKeyCode": code }),
+        );
+    }
+}
+
+fn modifier_bits(modifiers: Modifiers) -> u8 {
+    u8::from(modifiers.alt) | u8::from(modifiers.control) << 1 | u8::from(modifiers.platform) << 2 | u8::from(modifiers.shift) << 3
+}
+
+impl Focusable for BrowserView {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for BrowserView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(url) = self.pending_address.take() {
+            self.address.update(cx, |editor, cx| editor.set_text(url, window, cx));
+        }
+        let (bounds, scale) = (self.bounds.clone(), self.scale.clone());
+        let this = cx.weak_entity();
+        let sent = self.size_sent;
+        // Measures the page area; tells the browser when the panel is resized.
+        let measure = canvas(
+            move |new_bounds, window, cx| {
+                bounds.set(new_bounds);
+                scale.set(window.scale_factor());
+                let size = (f32::from(new_bounds.size.width) as u32, f32::from(new_bounds.size.height) as u32);
+                if size.0.abs_diff(sent.0) > 2 || size.1.abs_diff(sent.1) > 2 {
+                    let factor = window.scale_factor();
+                    cx.defer(move |cx| {
+                        this.update(cx, |this, _| {
+                            this.size_sent = size;
+                            if let Some(handle) = &this.handle {
+                                handle.resize(size.0, size.1, factor);
+                            }
+                        })
+                        .ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let size = self.bounds.get().size;
+        let page = match (&self.frame, &self.status, &self.url) {
+            (_, Some(error), _) => Label::new(format!("Browser stopped: {error}")).color(Color::Error).into_any_element(),
+            (Some(frame), None, _) => img(frame.clone()).w(size.width).h(size.height).into_any_element(),
+            (None, None, Some(_)) => Label::new("Starting the browser…").color(Color::Muted).into_any_element(),
+            (None, None, None) => Label::new("Open an HTML file, or type a URL above (for example localhost:3000).")
+                .color(Color::Muted)
+                .into_any_element(),
+        };
+        let border = cx.theme().colors().border;
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_1()
+                    .py_0p5()
+                    .gap_0p5()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        IconButton::new("zedpp-browser-back", IconName::ArrowLeft)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Back"))
+                            .on_click(cx.listener(|this, _, _, _| this.command("Runtime.evaluate", json!({ "expression": "history.back()" })))),
+                    )
+                    .child(
+                        IconButton::new("zedpp-browser-forward", IconName::ArrowRight)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Forward"))
+                            .on_click(cx.listener(|this, _, _, _| this.command("Runtime.evaluate", json!({ "expression": "history.forward()" })))),
+                    )
+                    .child(
+                        IconButton::new("zedpp-browser-reload", IconName::RotateCw)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Reload"))
+                            .on_click(cx.listener(|this, _, _, cx| match this.url.clone() {
+                                Some(url) if this.handle.is_none() => this.navigate(url, cx),
+                                _ => this.command("Page.reload", json!({})),
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .px_1()
+                            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| this.go(window, cx)))
+                            .child(self.address.clone()),
+                    )
+                    .child(
+                        IconButton::new("zedpp-browser-external", IconName::ArrowUpRight)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Open in your browser"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(url) = this.url.clone() {
+                                    cx.open_url(&url);
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("zedpp-browser-page")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .track_focus(&self.focus_handle)
+                    .key_context("ZedppBrowser")
+                    .child(measure)
+                    .child(page)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.mouse("mousePressed", event.position, true, event.click_count, event.modifiers);
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, _| {
+                        this.mouse("mouseReleased", event.position, false, event.click_count, event.modifiers);
+                    }))
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                        let pressed = event.pressed_button == Some(MouseButton::Left);
+                        this.mouse("mouseMoved", event.position, pressed, 0, event.modifiers);
+                    }))
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
+                        let delta = event.delta.pixel_delta(px(40.));
+                        let (x, y) = this.local(event.position);
+                        this.command(
+                            "Input.dispatchMouseEvent",
+                            json!({ "type": "mouseWheel", "x": x, "y": y,
+                                    "deltaX": -f32::from(delta.x), "deltaY": -f32::from(delta.y) }),
+                        );
+                    }))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        // Shortcuts stay Zed's (palette, save, panels); plain typing goes to the page.
+                        let modifiers = event.keystroke.modifiers;
+                        if modifiers.control || modifiers.alt || modifiers.platform {
+                            return;
+                        }
+                        this.key(event);
+                        cx.stop_propagation();
+                    })),
+            )
+    }
 }
 
 #[cfg(test)]
@@ -226,39 +448,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base_tag_goes_inside_head() {
-        let dir = Path::new("/home/me/my site");
-        assert_eq!(
-            with_base("<html><HEAD lang=x><title>t</title></head></html>", Some(dir)),
-            "<html><HEAD lang=x><base href=\"file:///home/me/my%20site/\"><title>t</title></head></html>"
-        );
-        assert_eq!(with_base("<h1>x</h1>", Some(dir)), "<base href=\"file:///home/me/my%20site/\"><h1>x</h1>");
-        assert_eq!(with_base("<h1>x</h1>", None), "<h1>x</h1>");
-    }
-
-    #[test]
-    fn renders_a_page_with_its_relative_css() {
-        if find_browser().is_none() {
-            eprintln!("no Chromium-family browser installed; skipping");
-            return;
-        }
-        let dir = std::env::temp_dir().join(format!("zedpp-html-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        // A full-page red background from a relative stylesheet proves the <base> trick works.
-        std::fs::write(dir.join("style.css"), "html, body { background: rgb(255, 0, 0); }").unwrap();
-        let shot = render_html(
-            "<html><head><link rel=stylesheet href=style.css></head><body></body></html>",
-            Some(&dir),
-            400.,
-            1.,
-        )
-        .unwrap();
-        let png = std::fs::read(&shot).unwrap();
-        assert_eq!(&png[1..4], b"PNG");
-        let image = image::load_from_memory(&png).unwrap().to_rgb8();
-        assert_eq!(image.width(), 400);
-        assert_eq!(image.get_pixel(200, 200).0, [255, 0, 0]);
-        std::fs::remove_file(shot).ok();
-        std::fs::remove_dir_all(&dir).ok();
+    fn turns_addresses_into_urls() {
+        assert_eq!(normalize_url("localhost:3000"), "http://localhost:3000");
+        assert_eq!(normalize_url("https://zed.dev"), "https://zed.dev");
+        assert_eq!(normalize_url("zed.dev"), "https://zed.dev");
+        assert_eq!(normalize_url("/tmp/my page.html"), "file:///tmp/my%20page.html");
+        assert!(is_web_file("svg") && !is_web_file("rs"));
     }
 }
