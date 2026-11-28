@@ -22,17 +22,20 @@ fi
 if ! grep -q zedpp_addons "$src/Cargo.toml"; then
   git -C "$src" apply "$kit/patches/zed.patch"
 fi
-if [[ ! -d $src/crates/zedpp_addons ]]; then
-  cp -r "$kit/crates/zedpp_addons" "$src/crates/"
-elif ! diff -rq "$kit/crates/zedpp_addons" "$src/crates/zedpp_addons" >/dev/null; then
-  echo "Note: $src/crates/zedpp_addons differs from the kit; keeping yours (run ./export.sh to save it here)."
+for dir in crates/zedpp_addons crates/zedpp_plugin_api crates/zedpp_plugins plugins; do
+if [[ ! -d $src/$dir ]]; then
+  mkdir -p "$src/$(dirname "$dir")"
+  cp -r "$kit/$dir" "$src/$dir"
+elif ! diff -rq --exclude target "$kit/$dir" "$src/$dir" >/dev/null; then
+  echo "Note: $src/$dir differs from the kit; keeping yours (run ./export.sh to save it here)."
 fi
+done
 install -Dm755 "$kit/script/zedpp-install" "$src/script/zedpp-install"
 
 # 4 jobs keeps a 16 GB machine responsive; raise ZEDPP_JOBS if you have more RAM.
 (cd "$src" && nice -n 15 cargo build --profile zedpp -p zed -j "${ZEDPP_JOBS:-4}")
 
-install -Dm755 "$kit/bin/zedpp" "$kit/bin/zedpp-preview" "$kit/bin/zedpp-update" -t "$HOME/.local/bin"
+install -Dm755 "$kit/bin/zedpp" "$kit/bin/zedpp-preview" "$kit/bin/zedpp-update" "$kit/bin/zedpp-plugin" -t "$HOME/.local/bin"
 mkdir -p "$HOME/.config/zed/addons"
 for addon in "$kit"/addons/*/; do
   name=$(basename "$addon")

@@ -6,11 +6,16 @@ kit=$(cd "$(dirname "$0")" && pwd)
 src=${ZEDPP_SRC:-$HOME/Projects/zedpp}
 
 # Changes to Zed's own files (everything except our crate and installer, which are copied whole).
-git -C "$src" diff HEAD -- . ':(exclude)crates/zedpp_addons' ':(exclude)script/zedpp-install' >"$kit/patches/zed.patch"
-rm -rf "$kit/crates/zedpp_addons"
-cp -r "$src/crates/zedpp_addons" "$kit/crates/"
+whole=(crates/zedpp_addons crates/zedpp_plugin_api crates/zedpp_plugins plugins)
+git -C "$src" diff HEAD -- . "${whole[@]/#/:(exclude)}" ':(exclude)script/zedpp-install' >"$kit/patches/zed.patch"
+for dir in "${whole[@]}"; do
+  rm -rf "${kit:?}/$dir"
+  mkdir -p "$kit/$(dirname "$dir")"
+  rsync -a --exclude target --exclude .git "$src/$dir/" "$kit/$dir/"
+done
 install -m755 "$src/script/zedpp-install" "$kit/script/zedpp-install"
 install -m755 "$HOME/.local/bin/zedpp" "$HOME/.local/bin/zedpp-preview" "$kit/bin/"
+[[ -f $HOME/.local/bin/zedpp-plugin ]] && install -m755 "$HOME/.local/bin/zedpp-plugin" "$kit/bin/"
 rm -rf "$kit/addons" && mkdir -p "$kit/addons"
 for addon in "$HOME"/.config/zed/addons/*/; do
   cp -r "$addon" "$kit/addons/"

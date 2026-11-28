@@ -1,16 +1,53 @@
-diff --git c/Cargo.lock i/Cargo.lock
-index 3d57d3c..2677434 100644
+diff --git c/Cargo.lock w/Cargo.lock
+index 3d57d3c..88eba3f 100644
 --- c/Cargo.lock
-+++ i/Cargo.lock
-@@ -22686,6 +22686,7 @@ dependencies = [
++++ w/Cargo.lock
+@@ -20884,6 +20884,35 @@ version = "0.4.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
+ 
++[[package]]
++name = "window_builder"
++version = "0.1.0"
++dependencies = [
++ "anyhow",
++ "editor",
++ "gpui",
++ "language",
++ "log",
++ "menu",
++ "project",
++ "strum 0.28.0",
++ "theme",
++ "tree-sitter",
++ "tree-sitter-rust",
++ "ui",
++ "walkdir",
++ "workspace",
++ "zedpp_plugin_api",
++]
++
++[[package]]
++name = "window_builder_style_gen"
++version = "0.1.0"
++dependencies = [
++ "gpui",
++ "ui",
++]
++
+ [[package]]
+ name = "windows"
+ version = "0.56.0"
+@@ -22686,6 +22715,8 @@ dependencies = [
   "zed_actions",
   "zed_credentials_provider",
   "zed_env_vars",
 + "zedpp_addons",
++ "zedpp_plugins",
   "zlog",
   "zlog_settings",
   "ztracing",
-@@ -22881,6 +22882,39 @@ dependencies = [
+@@ -22881,6 +22912,64 @@ dependencies = [
   "zed_extension_api 0.8.0",
  ]
  
@@ -47,30 +84,63 @@ index 3d57d3c..2677434 100644
 + "zed_actions",
 +]
 +
++[[package]]
++name = "zedpp_plugin_api"
++version = "0.1.0"
++dependencies = [
++ "anyhow",
++ "editor",
++ "gpui",
++ "log",
++ "paths",
++ "serde",
++ "serde_json_lenient",
++ "title_bar",
++ "ui",
++ "workspace",
++]
++
++[[package]]
++name = "zedpp_plugins"
++version = "0.1.0"
++dependencies = [
++ "gpui",
++ "window_builder",
++ "zedpp_plugin_api",
++]
++
  [[package]]
  name = "zeno"
  version = "0.3.3"
-diff --git c/Cargo.toml i/Cargo.toml
-index a090642..e2db4e1 100644
+diff --git c/Cargo.toml w/Cargo.toml
+index a090642..db87571 100644
 --- c/Cargo.toml
-+++ i/Cargo.toml
-@@ -248,6 +248,7 @@ members = [
++++ w/Cargo.toml
+@@ -248,6 +248,13 @@ members = [
      "crates/x_ai",
      "crates/x_ai_subscribed",
      "crates/zed",
 +    "crates/zedpp_addons",
++    "crates/zedpp_plugin_api",
++    "crates/zedpp_plugins",
++    # zedpp-plugins-begin (managed by zedpp-plugin)
++    "plugins/window_builder",
++    "plugins/window_builder/tools/style_gen",
++    # zedpp-plugins-end
      "crates/zed_actions",
      "crates/zed_credentials_provider",
      "crates/zed_env_vars",
-@@ -441,6 +442,7 @@ openai_subscribed = { path = "crates/openai_subscribed" }
+@@ -441,6 +448,9 @@ openai_subscribed = { path = "crates/openai_subscribed" }
  opencode = { path = "crates/opencode" }
  outline = { path = "crates/outline" }
  outline_panel = { path = "crates/outline_panel" }
 +zedpp_addons = { path = "crates/zedpp_addons" }
++zedpp_plugin_api = { path = "crates/zedpp_plugin_api" }
++zedpp_plugins = { path = "crates/zedpp_plugins" }
  path = { path = "crates/path" }
  paths = { path = "crates/paths" }
  perf = { path = "tooling/perf", default-features = false }
-@@ -1219,3 +1221,14 @@ nonminimal_bool = "allow"
+@@ -1219,3 +1229,14 @@ nonminimal_bool = "allow"
  # this workspace on purpose.
  [workspace.metadata.dylint]
  libraries = [{ path = "tooling/lints" }]
@@ -85,19 +155,6 @@ index a090642..e2db4e1 100644
 +
 +[profile.zedpp.package]
 +zed = { codegen-units = 16 }
-diff --git c/.cargo/config.toml w/.cargo/config.toml
-index 1a39d41..a449d6d 100644
---- c/.cargo/config.toml
-+++ w/.cargo/config.toml
-@@ -22,3 +22,8 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
- 
- [env]
- MACOSX_DEPLOYMENT_TARGET = "12.0"
-+
-+# zedpp: link with mold (much faster relinks)
-+[target.x86_64-unknown-linux-gnu]
-+linker = "clang"
-+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 diff --git c/assets/keymaps/default-linux.json w/assets/keymaps/default-linux.json
 index 234072e..3aeb334 100644
 --- c/assets/keymaps/default-linux.json
@@ -215,26 +272,28 @@ index ba50023..f155212 100644
  
          this.observe_diagnostics(cx);
 diff --git c/crates/zed/Cargo.toml w/crates/zed/Cargo.toml
-index 47648fc..627f8dc 100644
+index 47648fc..9054ed3 100644
 --- c/crates/zed/Cargo.toml
 +++ w/crates/zed/Cargo.toml
-@@ -171,6 +171,7 @@ notifications.workspace = true
+@@ -171,6 +171,8 @@ notifications.workspace = true
  onboarding.workspace = true
  outline.workspace = true
  outline_panel.workspace = true
 +zedpp_addons.workspace = true
++zedpp_plugins.workspace = true
  parking_lot.workspace = true
  paths.workspace = true
  picker.workspace = true
 diff --git c/crates/zed/src/main.rs w/crates/zed/src/main.rs
-index c20f4ab..50b9f14 100644
+index c20f4ab..cc7be7c 100644
 --- c/crates/zed/src/main.rs
 +++ w/crates/zed/src/main.rs
-@@ -758,6 +758,7 @@ fn main() {
+@@ -758,6 +758,8 @@ fn main() {
          project_symbols::init(cx);
          project_panel::init(cx);
          outline_panel::init(cx);
 +        zedpp_addons::init(cx);
++        zedpp_plugins::init(cx);
          tasks_ui::init(cx);
          snippets_ui::init(cx);
          channel::init(&app_state.client.clone(), app_state.user_store.clone(), cx);

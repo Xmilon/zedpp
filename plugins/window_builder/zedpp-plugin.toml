@@ -1,0 +1,10 @@
+# Zed++ plugin manifest (read by zedpp-plugin).
+id = "window_builder"
+name = "Window Builder"
+version = "0.1.0"
+description = "Visual editor for GPUI views: open any render() as a tree, edit it on a canvas, write it back."
+api = 1
+# Crate inside this folder; its lib must export `pub static PLUGIN: &dyn zedpp_plugin_api::Plugin`.
+crate = "window_builder"
+# Extra workspace members inside this folder (helper tools).
+members = ["tools/style_gen"]
