@@ -1,11 +1,13 @@
 diff --git c/.cargo/config.toml w/.cargo/config.toml
-index 1a39d41..a449d6d 100644
+index 1a39d41..acb1e7a 100644
 --- c/.cargo/config.toml
 +++ w/.cargo/config.toml
-@@ -22,3 +22,8 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+@@ -22,3 +22,10 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
  
  [env]
  MACOSX_DEPLOYMENT_TARGET = "12.0"
++# zedpp: never self-update into stock Zed; update with zedpp-update.
++ZED_UPDATE_EXPLANATION = "Zed++ does not update itself (that would replace it with stock Zed). Run zedpp-update in a terminal."
 +
 +# zedpp: link with mold (much faster relinks)
 +[target.x86_64-unknown-linux-gnu]
