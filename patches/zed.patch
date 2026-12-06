@@ -211,6 +211,28 @@ index 234072e..b152f80 100644
 +    },
 +  },
  ]
+diff --git c/assets/settings/default.json w/assets/settings/default.json
+index ef5e844..34db448 100644
+--- c/assets/settings/default.json
++++ w/assets/settings/default.json
+@@ -404,7 +404,7 @@
+   //    "never" (default)
+   "completion_menu_scrollbar": "never",
+   // Whether to align detail text in code completions context menus left or right.
+-  "completion_detail_alignment": "left",
++  "completion_detail_alignment": "right",
+   // How to display the LSP item kind (function, method, variable, etc.)
+   // of each entry in the completions menu.
+   //
+@@ -412,7 +412,7 @@
+   //   "off" (default)
+   // 2. Display a single-letter badge, colorized based on the active syntax theme:
+   //   "symbol"
+-  "completion_menu_item_kind": "off",
++  "completion_menu_item_kind": "symbol",
+   // How to display diffs in the editor.
+   //
+   // Default: split
 diff --git c/crates/editor/src/editor.rs w/crates/editor/src/editor.rs
 index 22a0f0a..886d839 100644
 --- c/crates/editor/src/editor.rs

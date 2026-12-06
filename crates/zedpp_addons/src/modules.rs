@@ -27,7 +27,16 @@ actions!(
     ]
 );
 
-const CORE_LANGUAGES: [&str; 8] = ["C", "C++", "Rust", "Python", "Go", "JavaScript", "TypeScript", "Java"];
+const CORE_LANGUAGES: [&str; 8] = [
+    "C",
+    "C++",
+    "Rust",
+    "Python",
+    "Go",
+    "JavaScript",
+    "TypeScript",
+    "Java",
+];
 
 /// Main binaries (and the language server binary where there is one) each core language needs.
 fn toolchain(language: &str) -> &'static [&'static str] {
@@ -59,16 +68,24 @@ fn extension_for(language: &str) -> Option<&'static str> {
 /// Core languages first (in the order of `CORE_LANGUAGES`), the rest alphabetical, keeping only names containing `filter`.
 fn ordered_languages(names: Vec<String>, filter: &str) -> Vec<String> {
     let needle = filter.to_lowercase();
-    let mut names: Vec<String> = names.into_iter().filter(|name| name.to_lowercase().contains(&needle)).collect();
+    let mut names: Vec<String> = names
+        .into_iter()
+        .filter(|name| name.to_lowercase().contains(&needle))
+        .collect();
     names.sort_by_key(|name| {
-        let pinned = CORE_LANGUAGES.iter().position(|core| core == name).unwrap_or(CORE_LANGUAGES.len());
+        let pinned = CORE_LANGUAGES
+            .iter()
+            .position(|core| core == name)
+            .unwrap_or(CORE_LANGUAGES.len());
         (pinned, name.to_lowercase())
     });
     names
 }
 
-fn read_disabled_plugins(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+pub(crate) fn read_disabled_plugins(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
     serde_json_lenient::from_str::<serde_json::Value>(&text)
         .ok()
         .and_then(|value| serde_json::from_value(value.get("disabled")?.clone()).ok())
@@ -147,9 +164,15 @@ impl ModulesPanel {
     }
 
     fn language_rows(&self, filter: &str, cx: &App) -> Vec<LanguageRow> {
-        let Some(project) = self.project.upgrade() else { return Vec::new() };
+        let Some(project) = self.project.upgrade() else {
+            return Vec::new();
+        };
         let registry = project.read(cx).languages().clone();
-        let names: Vec<String> = registry.language_names().iter().map(|name| name.to_string()).collect();
+        let names: Vec<String> = registry
+            .language_names()
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
         ordered_languages(names, filter)
             .into_iter()
             .map(|name| {
@@ -163,15 +186,26 @@ impl ModulesPanel {
                     .map(|adapter| adapter.name().to_string())
                     .collect();
                 let run_build = extension_for(&name).map(run_widget::supports);
-                let toolchain = toolchain(&name).iter().map(|binary| (*binary, which::which(binary).is_ok())).collect();
-                LanguageRow { name, language_servers, lsp_enabled, run_build, toolchain }
+                let toolchain = toolchain(&name)
+                    .iter()
+                    .map(|binary| (*binary, which::which(binary).is_ok()))
+                    .collect();
+                LanguageRow {
+                    name,
+                    language_servers,
+                    lsp_enabled,
+                    run_build,
+                    toolchain,
+                }
             })
             .collect()
     }
 
     fn addon_rows(filter: &str) -> Vec<AddonRow> {
         let needle = filter.to_lowercase();
-        let Ok(entries) = std::fs::read_dir(contributions::addons_dir()) else { return Vec::new() };
+        let Ok(entries) = std::fs::read_dir(contributions::addons_dir()) else {
+            return Vec::new();
+        };
         let mut rows: Vec<AddonRow> = entries
             .flatten()
             .filter(|entry| entry.path().is_dir())
@@ -187,10 +221,16 @@ impl ModulesPanel {
     }
 
     fn set_language_server(&self, name: String, enabled: bool, cx: &App) {
-        let Some(project) = self.project.upgrade() else { return };
+        let Some(project) = self.project.upgrade() else {
+            return;
+        };
         let fs = project.read(cx).fs().clone();
         settings::update_settings_file(fs, cx, move |settings, _| {
-            settings.languages_mut().entry(name).or_default().enable_language_server = Some(enabled);
+            settings
+                .languages_mut()
+                .entry(name)
+                .or_default()
+                .enable_language_server = Some(enabled);
         });
     }
 
@@ -216,7 +256,9 @@ impl ModulesPanel {
     }
 
     fn heading(title: &'static str) -> impl IntoElement {
-        Label::new(title).size(LabelSize::Large).weight(gpui::FontWeight::BOLD)
+        Label::new(title)
+            .size(LabelSize::Large)
+            .weight(gpui::FontWeight::BOLD)
     }
 
     fn render_language(&self, row: LanguageRow, cx: &mut Context<Self>) -> impl IntoElement {
@@ -246,19 +288,32 @@ impl ModulesPanel {
             .justify_between()
             .child(
                 v_flex()
+                    .flex_1()
                     .min_w_0()
                     .child(Label::new(row.name.clone()))
-                    .child(Label::new(details.join("  |  ")).size(LabelSize::Small).color(Color::Muted)),
+                    .child(
+                        Label::new(details.join("  |  "))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
             )
             .child(
-                Switch::new(
-                    SharedString::from(format!("language-switch-{}", row.name)),
-                    ToggleState::from(row.lsp_enabled),
-                )
-                .on_click(cx.listener(move |this, state: &ToggleState, _, cx| {
-                    this.set_language_server(name.clone(), *state == ToggleState::Selected, cx);
-                    cx.notify();
-                })),
+                div().flex_none().child(
+                    Switch::new(
+                        SharedString::from(format!("language-switch-{}", row.name)),
+                        ToggleState::from(row.lsp_enabled),
+                    )
+                    .on_click(cx.listener(
+                        move |this, state: &ToggleState, _, cx| {
+                            this.set_language_server(
+                                name.clone(),
+                                *state == ToggleState::Selected,
+                                cx,
+                            );
+                            cx.notify();
+                        },
+                    )),
+                ),
             )
     }
 }
@@ -285,7 +340,9 @@ impl Render for ModulesPanel {
                     .installed_extensions()
                     .iter()
                     .map(|(id, entry)| (id.to_string(), entry.manifest.name.clone()))
-                    .filter(|(id, name)| id.to_lowercase().contains(&needle) || name.to_lowercase().contains(&needle))
+                    .filter(|(id, name)| {
+                        id.to_lowercase().contains(&needle) || name.to_lowercase().contains(&needle)
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -298,29 +355,83 @@ impl Render for ModulesPanel {
                     .px_2()
                     .justify_between()
                     .child(Label::new(name))
-                    .child(Button::new(SharedString::from(format!("uninstall-{id}")), "Uninstall").on_click(
-                        move |_, _, cx| {
-                            if let Some(store) = ExtensionStore::try_global(cx) {
-                                let id: std::sync::Arc<str> = id.clone().into();
-                                store.update(cx, |store, cx| store.uninstall_extension(id, cx).detach_and_log_err(cx));
-                            }
-                        },
-                    ))
+                    .child(
+                        Button::new(SharedString::from(format!("uninstall-{id}")), "Uninstall")
+                            .on_click(move |_, _, cx| {
+                                if let Some(store) = ExtensionStore::try_global(cx) {
+                                    let id: std::sync::Arc<str> = id.clone().into();
+                                    store.update(cx, |store, cx| {
+                                        store.uninstall_extension(id, cx).detach_and_log_err(cx)
+                                    });
+                                }
+                            }),
+                    )
                     .into_any_element()
             })
             .collect();
 
         let disabled_plugins = read_disabled_plugins(&zedpp_plugin_api::settings_file());
+        let builtin_rows: Vec<_> = crate::BUILTIN_FEATURES
+            .iter()
+            .filter(|feature| {
+                feature.name.to_lowercase().contains(&needle)
+                    || feature.description.to_lowercase().contains(&needle)
+            })
+            .map(|feature| {
+                let id = crate::builtin_disabled_id(feature.id);
+                let enabled = !disabled_plugins.contains(&id);
+                h_flex()
+                    .id(SharedString::from(format!("builtin-{}", feature.id)))
+                    .w_full()
+                    .px_2()
+                    .gap_2()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new(feature.name))
+                            .child(
+                                Label::new(feature.description)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .child(
+                        div().flex_none().child(
+                            Switch::new(
+                                SharedString::from(format!("builtin-switch-{}", feature.id)),
+                                ToggleState::from(enabled),
+                            )
+                            .on_click(cx.listener(
+                                move |_, state: &ToggleState, _, cx| {
+                                    Self::set_plugin_enabled(&id, *state == ToggleState::Selected);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
         let mut plugins: Vec<(String, String, bool)> = zedpp_plugin_api::loaded(cx)
             .into_iter()
-            .map(|manifest| (manifest.id.to_string(), manifest.name.to_string(), !disabled_plugins.iter().any(|id| id == manifest.id)))
+            .map(|manifest| {
+                (
+                    manifest.id.to_string(),
+                    manifest.name.to_string(),
+                    !disabled_plugins.iter().any(|id| id == manifest.id),
+                )
+            })
             .collect();
         for id in &disabled_plugins {
             if !plugins.iter().any(|(existing, _, _)| existing == id) {
                 plugins.push((id.clone(), id.clone(), false));
             }
         }
-        plugins.retain(|(id, name, _)| id.to_lowercase().contains(&needle) || name.to_lowercase().contains(&needle));
+        plugins.retain(|(id, name, _)| {
+            id.to_lowercase().contains(&needle) || name.to_lowercase().contains(&needle)
+        });
         let plugin_rows: Vec<_> = plugins
             .into_iter()
             .map(|(id, name, enabled)| {
@@ -331,11 +442,16 @@ impl Render for ModulesPanel {
                     .justify_between()
                     .child(Label::new(name))
                     .child(
-                        Switch::new(SharedString::from(format!("plugin-switch-{id}")), ToggleState::from(enabled))
-                            .on_click(cx.listener(move |_, state: &ToggleState, _, cx| {
+                        Switch::new(
+                            SharedString::from(format!("plugin-switch-{id}")),
+                            ToggleState::from(enabled),
+                        )
+                        .on_click(cx.listener(
+                            move |_, state: &ToggleState, _, cx| {
                                 Self::set_plugin_enabled(&id, *state == ToggleState::Selected);
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     )
                     .into_any_element()
             })
@@ -352,11 +468,19 @@ impl Render for ModulesPanel {
                     .justify_between()
                     .child(Label::new(row.name.clone()))
                     .child(
-                        Switch::new(SharedString::from(format!("addon-switch-{}", row.name)), ToggleState::from(row.enabled))
-                            .on_click(cx.listener(move |_, state: &ToggleState, _, cx| {
-                                Self::set_addon_enabled(&toggle_path, *state == ToggleState::Selected);
+                        Switch::new(
+                            SharedString::from(format!("addon-switch-{}", row.name)),
+                            ToggleState::from(row.enabled),
+                        )
+                        .on_click(cx.listener(
+                            move |_, state: &ToggleState, _, cx| {
+                                Self::set_addon_enabled(
+                                    &toggle_path,
+                                    *state == ToggleState::Selected,
+                                );
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     )
                     .into_any_element()
             })
@@ -371,22 +495,43 @@ impl Render for ModulesPanel {
             .p_2()
             .overflow_y_scroll()
             .child(self.filter.clone())
+            .child(Self::heading("Built-in features"))
+            .child(
+                Label::new("Changes apply after restart.")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .children(builtin_rows)
             .child(Self::heading("Languages"))
-            .child(Label::new("Switch toggles the language server.").size(LabelSize::Small).color(Color::Muted))
+            .child(
+                Label::new("Switch toggles the language server.")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
             .children(language_rows)
             .child(Self::heading("Extensions"))
             .children(extension_rows)
-            .child(Button::new("browse-extensions", "Browse / add extensions...").on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(zed_actions::Extensions::default()), cx);
-            }))
+            .child(
+                Button::new("browse-extensions", "Browse / add extensions...").on_click(
+                    |_, window, cx| {
+                        window.dispatch_action(Box::new(zed_actions::Extensions::default()), cx);
+                    },
+                ),
+            )
             .child(Self::heading("Zed++ plugins"))
-            .child(Label::new("Changes apply after restart.").size(LabelSize::Small).color(Color::Muted))
+            .child(
+                Label::new("Changes apply after restart.")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
             .children(plugin_rows)
             .child(Self::heading("Add-ons"))
             .children(addon_rows)
-            .child(Button::new("open-addons", "Open folder").on_click(|_, _, cx| {
-                cx.reveal_path(&contributions::addons_dir());
-            }))
+            .child(
+                Button::new("open-addons", "Open folder").on_click(|_, _, cx| {
+                    cx.reveal_path(&contributions::addons_dir());
+                }),
+            )
     }
 }
 
@@ -447,14 +592,20 @@ mod tests {
 
     #[test]
     fn pins_core_languages_and_filters() {
-        let names = ["Zig", "Python", "Ada", "C++", "Rust"].map(String::from).to_vec();
-        assert_eq!(ordered_languages(names.clone(), ""), ["C++", "Rust", "Python", "Ada", "Zig"].map(String::from));
+        let names = ["Zig", "Python", "Ada", "C++", "Rust"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            ordered_languages(names.clone(), ""),
+            ["C++", "Rust", "Python", "Ada", "Zig"].map(String::from)
+        );
         assert_eq!(ordered_languages(names, "PY"), ["Python".to_string()]);
     }
 
     #[test]
     fn plugins_json_round_trip_keeps_other_keys() {
-        let directory = std::env::temp_dir().join(format!("zedpp-modules-test-{}", std::process::id()));
+        let directory =
+            std::env::temp_dir().join(format!("zedpp-modules-test-{}", std::process::id()));
         let path = directory.join("plugins.json");
         assert!(read_disabled_plugins(&path).is_empty());
         std::fs::create_dir_all(&directory).log_err();
