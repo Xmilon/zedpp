@@ -10,6 +10,7 @@
 //!
 //! Picking an option runs it and makes it the default for the big button.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,9 @@ use gpui::{Action, Anchor, App, Subscription, Task, WeakEntity};
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
 use title_bar::TitleBar;
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
-use workspace::Workspace;
+use util::ResultExt as _;
+use workspace::{SaveIntent, Workspace};
+use task::TaskTemplate;
 use zed_actions::Spawn;
 
 use crate::contributions::{self, Contribution, FileContext};
@@ -31,13 +34,15 @@ enum RunOption {
     Action(SharedString, fn() -> Box<dyn Action>),
     /// A command from project detection or an add-on's `"run"` list.
     Command(Contribution),
+    /// A built-in command for the active file: the buffer is saved first.
+    File(Contribution),
 }
 
 impl RunOption {
     fn label(&self) -> SharedString {
         match self {
             RunOption::Task(label) | RunOption::Action(label, _) => label.clone(),
-            RunOption::Command(contribution) => contribution.label(),
+            RunOption::Command(contribution) | RunOption::File(contribution) => contribution.label(),
         }
     }
 
@@ -57,11 +62,206 @@ impl RunOption {
                     .update(cx, |workspace, cx| contributions::spawn(workspace, template, window, cx))
                     .ok();
             }
+            RunOption::File(contribution) => {
+                let template = contribution.template.clone();
+                workspace
+                    .update(cx, |workspace, cx| {
+                        let save = workspace.save_active_item(SaveIntent::Save, window, cx);
+                        cx.spawn_in(window, async move |workspace, cx| {
+                            save.await.log_err();
+                            workspace
+                                .update_in(cx, |workspace, window, cx| {
+                                    contributions::spawn(workspace, template, window, cx)
+                                })
+                                .log_err();
+                        })
+                        .detach();
+                    })
+                    .ok();
+            }
         }
     }
 }
 
+#[derive(Default)]
+struct Markers {
+    cmake_root: Option<PathBuf>,
+    cmake_target: Option<String>,
+    cargo_root: Option<PathBuf>,
+}
+
+impl Markers {
+    /// Walks up from the file itself, not the project root: a scratch or loose file must not
+    /// pick up the open project's build system.
+    fn detect(path: &Path) -> Self {
+        let file_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut markers = Self::default();
+        for directory in path.ancestors().skip(1) {
+            if let Ok(text) = std::fs::read_to_string(directory.join("CMakeLists.txt")) {
+                // shortcut: the file counts as part of the project when a CMakeLists.txt names it,
+                // not real target parsing; the topmost CMakeLists.txt above it is the root.
+                if markers.cmake_root.is_some() || text.contains(&file_name) {
+                    markers.cmake_target = cmake_project_name(&text);
+                    markers.cmake_root = Some(directory.to_path_buf());
+                }
+            }
+            if markers.cargo_root.is_none() && directory.join("Cargo.toml").exists() {
+                markers.cargo_root = Some(directory.to_path_buf());
+            }
+        }
+        markers
+    }
+}
+
+fn cmake_project_name(text: &str) -> Option<String> {
+    let lowered = text.to_lowercase();
+    let start = lowered.find("project(")? + "project(".len();
+    let name = text.get(start..)?.split(|character: char| character.is_whitespace() || character == ')').next()?;
+    (!name.is_empty() && !name.contains('$')).then(|| name.to_string())
+}
+
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
+fn is_cpp_family(extension: &str) -> bool {
+    matches!(extension, "cpp" | "cc" | "cxx" | "c" )
+}
+
+/// Shell command and working directory that build `file`, if its type is supported.
+fn build_command(extension: &str, file: &Path, markers: &Markers) -> Option<(String, PathBuf)> {
+    let directory = file.parent()?;
+    if is_cpp_family(extension)
+        && let Some(root) = &markers.cmake_root
+    {
+        let (root_text, build_text) = (shell_quote(root), shell_quote(&root.join("build")));
+        return Some((
+            format!("cmake -S {root_text} -B {build_text} && cmake --build {build_text}"),
+            root.clone(),
+        ));
+    }
+    if extension == "rs"
+        && let Some(root) = &markers.cargo_root
+    {
+        return Some(("cargo build".to_string(), root.clone()));
+    }
+    let source = shell_quote(file);
+    let build_directory = directory.join("build");
+    let output = shell_quote(&build_directory.join(file.file_stem()?));
+    let prepare = format!("mkdir -p {}", shell_quote(&build_directory));
+    let command = match extension {
+        "cpp" | "cc" | "cxx" => format!("{prepare} && g++ -std=c++23 -g -Wall -o {output} {source}"),
+        "c" => format!("{prepare} && gcc -std=c17 -g -Wall -o {output} {source} -lm"),
+        "rs" => format!("{prepare} && rustc -g -o {output} {source}"),
+        "go" => format!("{prepare} && go build -o {output} {source}"),
+        "java" => format!("{prepare} && javac -d {} {source}", shell_quote(&build_directory)),
+        "py" => format!("python3 -m py_compile {source}"),
+        "js" | "mjs" | "cjs" => format!("node --check {source}"),
+        "ts" | "mts" | "cts" => format!(
+            "node -e \"require('node:module').stripTypeScriptTypes(require('node:fs').readFileSync(process.argv[1], 'utf8'))\" {source}"
+        ),
+        _ => return None,
+    };
+    Some((command, directory.to_path_buf()))
+}
+
+/// Shell command and working directory that run `file`, if its type is supported.
+fn run_command(extension: &str, file: &Path, markers: &Markers) -> Option<(String, PathBuf)> {
+    let directory = file.parent()?;
+    let source = shell_quote(file);
+    if is_cpp_family(extension)
+        && let Some(root) = &markers.cmake_root
+    {
+        let (build, _) = build_command(extension, file, markers)?;
+        let target = markers.cmake_target.as_ref()?;
+        let binary = shell_quote(&root.join("build").join(target));
+        return Some((format!("{build} && {binary}"), root.clone()));
+    }
+    if extension == "rs"
+        && let Some(root) = &markers.cargo_root
+    {
+        return Some(("cargo run".to_string(), root.clone()));
+    }
+    let command = match extension {
+        "cpp" | "cc" | "cxx" | "c" | "rs" => {
+            let (build, _) = build_command(extension, file, markers)?;
+            let binary = shell_quote(&directory.join("build").join(file.file_stem()?));
+            format!("{build} && {binary}")
+        }
+        "py" => format!("python3 {source}"),
+        "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => format!("node {source}"),
+        "go" => format!("go run {source}"),
+        "java" => format!("java {source}"),
+        _ => return None,
+    };
+    Some((command, directory.to_path_buf()))
+}
+
+/// Whether the built-in Run and Build commands cover files with this extension.
+pub(crate) fn supports(extension: &str) -> (bool, bool) {
+    let file = Path::new("/tmp/example").join(format!("file.{extension}"));
+    let markers = Markers::default();
+    (run_command(extension, &file, &markers).is_some(), build_command(extension, &file, &markers).is_some())
+}
+
+fn file_option(label: String, command: (String, PathBuf)) -> RunOption {
+    let (command, directory) = command;
+    RunOption::File(Contribution {
+        template: TaskTemplate {
+            label,
+            command,
+            cwd: Some(directory.to_string_lossy().into_owned()),
+            ..TaskTemplate::default()
+        },
+        when: Default::default(),
+    })
+}
+
+fn active_file_path(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
+    let path = workspace.active_item(cx)?.project_path(cx)?;
+    workspace.project().read(cx).absolute_path(&path, cx)
+}
+
+gpui::actions!(
+    zedpp,
+    [
+        /// Runs the active file (builds it first for compiled languages).
+        RunActiveFile,
+        /// Builds the active file, or its CMake / Cargo project.
+        BuildActiveFile
+    ]
+);
+
+fn file_options(file: &FileContext, file_path: Option<&Path>) -> (Option<RunOption>, Option<RunOption>) {
+    let Some(path) = file_path else { return (None, None) };
+    let extension = file.extension.clone().unwrap_or_default();
+    let markers = Markers::detect(path);
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (
+        run_command(&extension, path, &markers).map(|command| file_option(format!("Run {file_name}"), command)),
+        build_command(&extension, path, &markers).map(|command| file_option(format!("Build {file_name}"), command)),
+    )
+}
+
+fn run_active_file(workspace: &mut Workspace, build: bool, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
+    let file = FileContext::from_workspace(workspace, cx);
+    let (run_option, build_option) = file_options(&file, active_file_path(workspace, cx).as_deref());
+    let Some(option) = (if build { build_option } else { run_option }) else { return };
+    let handle = cx.entity().downgrade();
+    // Deferred: the option re-enters the workspace to save and spawn.
+    window.defer(cx, move |window, cx| option.run(&handle, window, cx));
+}
+
 pub fn init(cx: &mut App) {
+    cx.observe_new(|workspace: &mut Workspace, _, _| {
+        workspace
+            .register_action(|workspace, _: &RunActiveFile, window, cx| run_active_file(workspace, false, window, cx))
+            .register_action(|workspace, _: &BuildActiveFile, window, cx| run_active_file(workspace, true, window, cx));
+    })
+    .detach();
     cx.observe_new(|title_bar: &mut TitleBar, window, cx| {
         let Some(window) = window else { return };
         let workspace = title_bar.workspace_handle();
@@ -123,6 +323,7 @@ fn running_terminals(workspace: &Workspace, cx: &App) -> Vec<gpui::Entity<Termin
 struct RunWidget {
     workspace: WeakEntity<Workspace>,
     groups: Vec<(SharedString, Vec<RunOption>)>,
+    build: Option<RunOption>,
     selected: Option<SharedString>,
     running: bool,
     _load_options: Task<()>,
@@ -165,6 +366,7 @@ impl RunWidget {
         Self {
             workspace,
             groups: Vec::new(),
+            build: None,
             selected: None,
             running: false,
             _load_options: Task::ready(()),
@@ -175,7 +377,7 @@ impl RunWidget {
 
     fn load_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.upgrade() else { return };
-        let (file, contexts, inventory) = workspace.update(cx, |workspace, cx| {
+        let (file, file_path, contexts, inventory) = workspace.update(cx, |workspace, cx| {
             let inventory = workspace
                 .project()
                 .read(cx)
@@ -185,6 +387,7 @@ impl RunWidget {
                 .cloned();
             (
                 FileContext::from_workspace(workspace, cx),
+                active_file_path(workspace, cx),
                 tasks_ui::task_contexts(workspace, window, cx),
                 inventory,
             )
@@ -197,15 +400,18 @@ impl RunWidget {
             .filter(|contribution| contribution.when.matches(&file))
             .map(RunOption::Command)
             .collect();
+        let (run_option, build_option) = file_options(&file, file_path.as_deref());
+        self.build = build_option.clone();
         let base_groups = vec![
-            SharedString::from("Project"),
+            SharedString::from("Built-in"),
+            "Project".into(),
             "Add-ons".into(),
             "This file".into(),
             "Other tasks".into(),
         ];
         let mut groups: Vec<(SharedString, Vec<RunOption>)> = base_groups
             .into_iter()
-            .zip([project, addons, builtin_options(&extension), Vec::new()])
+            .zip([run_option.into_iter().chain(build_option).collect(), project, addons, builtin_options(&extension), Vec::new()])
             .collect();
         self.groups = groups.clone();
         cx.notify();
@@ -224,7 +430,7 @@ impl RunWidget {
                     continue;
                 }
                 seen.push(label.clone());
-                let group = if relevant(&extension, &label, &template.tags) { 2 } else { 3 };
+                let group = if relevant(&extension, &label, &template.tags) { 3 } else { 4 };
                 groups[group].1.push(RunOption::Task(label));
             }
             this.update(cx, |this, cx| {
@@ -237,7 +443,7 @@ impl RunWidget {
 
     /// The option the big button runs: the last one picked, else the first project/file option.
     fn current(&self) -> Option<&RunOption> {
-        let mut main_options = self.groups.iter().take(3).flat_map(|(_, options)| options);
+        let mut main_options = self.groups.iter().take(4).flat_map(|(_, options)| options);
         let mut all = self.groups.iter().flat_map(|(_, options)| options);
         all.find(|option| Some(option.label()) == self.selected)
             .or_else(|| main_options.next())
@@ -264,6 +470,7 @@ impl Render for RunWidget {
         let status = cx.theme().status();
         let (green, green_hover) = (status.success, status.success.opacity(0.85));
         let enabled = current.is_some();
+        let build = self.build.clone();
         let run_button = h_flex()
             .id("zedpp-run")
             .h(px(24.))
@@ -305,6 +512,20 @@ impl Render for RunWidget {
         h_flex()
             .gap_1()
             .child(run_button)
+            .child(
+                IconButton::new("zedpp-build", IconName::ToolHammer)
+                    .icon_size(IconSize::Small)
+                    .disabled(build.is_none())
+                    .tooltip(Tooltip::text("Build the active file"))
+                    .on_click({
+                        let workspace = workspace.clone();
+                        move |_, window, cx| {
+                            if let Some(option) = &build {
+                                option.run(&workspace, window, cx);
+                            }
+                        }
+                    }),
+            )
             .child(
                 PopoverMenu::new("zedpp-run-menu")
                     .anchor(Anchor::TopRight)
@@ -364,5 +585,48 @@ mod tests {
         assert!(!relevant("c", "C++: run (debug)", &tags(&["cpp-main"])));
         assert!(relevant("sql", "SQLite: open shell on dev.db", &[]));
         assert!(!relevant("txt", "cargo run", &tags(&["rust-main"])));
+    }
+
+    #[test]
+    fn builds_commands_per_file_type() {
+        let none = Markers::default();
+        let cpp = Path::new("/w/it's/main.cpp");
+        let (command, directory) = build_command("cpp", cpp, &none).unwrap_or_default();
+        assert!(command.contains("g++ -std=c++23 -g -Wall -o '/w/it'\\''s/build/main' '/w/it'\\''s/main.cpp'"));
+        assert_eq!(directory, Path::new("/w/it's"));
+        let (run, _) = run_command("cpp", cpp, &none).unwrap_or_default();
+        assert!(run.ends_with("&& '/w/it'\\''s/build/main'"));
+
+        let cmake = Markers {
+            cmake_root: Some("/p".into()),
+            cmake_target: Some("app".into()),
+            ..Markers::default()
+        };
+        let (build, root) = build_command("cpp", Path::new("/p/src/a.cpp"), &cmake).unwrap_or_default();
+        assert_eq!(build, "cmake -S '/p' -B '/p/build' && cmake --build '/p/build'");
+        assert_eq!(root, Path::new("/p"));
+        let (run, _) = run_command("cpp", Path::new("/p/src/a.cpp"), &cmake).unwrap_or_default();
+        assert!(run.ends_with("&& '/p/build/app'"));
+
+        let cargo = Markers { cargo_root: Some("/c".into()), ..Markers::default() };
+        assert_eq!(run_command("rs", Path::new("/c/src/main.rs"), &cargo).unwrap_or_default().0, "cargo run");
+
+        let (python, _) = run_command("py", Path::new("/w/a.py"), &none).unwrap_or_default();
+        assert_eq!(python, "python3 '/w/a.py'");
+        assert!(build_command("txt", Path::new("/w/a.txt"), &none).is_none());
+        assert_eq!(cmake_project_name("cmake_minimum_required(VERSION 3.20)\nPROJECT(demo LANGUAGES CXX)"), Some("demo".into()));
+    }
+
+    #[test]
+    fn cmake_only_for_files_the_project_names() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        std::fs::write(root.join("CMakeLists.txt"), "project(demo CXX)\nadd_subdirectory(src)\n").expect("write");
+        std::fs::write(root.join("src/CMakeLists.txt"), "add_executable(demo main.cpp)\n").expect("write");
+        let listed = Markers::detect(&root.join("src/main.cpp"));
+        assert_eq!(listed.cmake_root.as_deref(), Some(root));
+        assert_eq!(listed.cmake_target.as_deref(), Some("demo"));
+        assert!(Markers::detect(&root.join("src/other.cpp")).cmake_root.is_none());
     }
 }

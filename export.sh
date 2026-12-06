@@ -7,7 +7,8 @@ src=${ZEDPP_SRC:-$HOME/Projects/zedpp}
 
 # Changes to Zed's own files (everything except our crate and installer, which are copied whole).
 whole=(crates/zedpp_addons crates/zedpp_plugin_api crates/zedpp_plugins plugins)
-git -C "$src" diff HEAD -- . "${whole[@]/#/:(exclude)}" ':(exclude)script/zedpp-install' >"$kit/patches/zed.patch"
+# Diff against the pinned Zed tag, not HEAD: local commits on a feature branch must be included.
+git -C "$src" diff "$(cat "$kit/ZED_VERSION")" -- . "${whole[@]/#/:(exclude)}" ':(exclude)script/zedpp-install' >"$kit/patches/zed.patch"
 for dir in "${whole[@]}"; do
   rm -rf "${kit:?}/$dir"
   mkdir -p "$kit/$(dirname "$dir")"

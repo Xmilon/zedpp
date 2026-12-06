@@ -12,8 +12,10 @@ mod html;
 mod markdown;
 mod mc_registry;
 mod mc_tools;
+mod modules;
 mod preview;
 mod run_widget;
+mod scratch;
 mod sql;
 mod sunrise_hooks;
 
@@ -22,6 +24,8 @@ pub fn init(cx: &mut App) {
     database::init(cx);
     markdown::init(cx);
     run_widget::init(cx);
+    scratch::init(cx);
+    modules::init(cx);
     contributions::init(cx);
     mc_registry::init(cx);
     mc_tools::init(cx);
